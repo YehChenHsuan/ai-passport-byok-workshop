@@ -81,6 +81,7 @@ export function prepareAsyncPython(rawCode: string): string {
   const prelude = `
 import time as _orig_time
 import asyncio as _asyncio
+from passport_sdk import _tick as _passport_tick
 
 def _ticks_ms():
     return int(_orig_time.monotonic() * 1000)
@@ -92,12 +93,12 @@ _orig_time.ticks_ms = _ticks_ms
 _orig_time.ticks_diff = _ticks_diff
 
 async def _passport_sleep_ms(ms):
-    await _passport_tick(max(16, int(ms)))
+    await _passport_tick()
     await _asyncio.sleep(max(0.016, int(ms) / 1000.0))
 
 async def _passport_sleep_s(sec):
     ms = max(16, int(float(sec) * 1000))
-    await _passport_tick(ms)
+    await _passport_tick()
     await _asyncio.sleep(ms / 1000.0)
 `;
   return `${prelude}\n${code}`;
@@ -132,7 +133,7 @@ export async function startPythonSimulation(
 
   const pyodide = await ensurePyodide(onStatus);
   if (stopped) {
-    return { stop: () => {} };
+    return { stop: () => { } };
   }
 
   const keyIndexToName = (k: unknown): PassportKey | null => {
@@ -242,14 +243,7 @@ export async function startPythonSimulation(
     },
   };
 
-  pyodide.registerJsModule('passport_sdk', {
-    screen: sdkScreen,
-    keys: sdkKeys,
-    nvs: sdkNvs,
-  });
-
-  // 讓 Python 每次迴圈檢查是否被停止或暫停
-  (globalThis as unknown as { _passport_tick?: () => Promise<void> })._passport_tick = async () => {
+  const tickFn = async () => {
     if (stopped) {
       throw new Error('__PASSPORT_SIM_STOPPED__');
     }
@@ -260,6 +254,13 @@ export async function startPythonSimulation(
       throw new Error('__PASSPORT_SIM_STOPPED__');
     }
   };
+
+  pyodide.registerJsModule('passport_sdk', {
+    screen: sdkScreen,
+    keys: sdkKeys,
+    nvs: sdkNvs,
+    _tick: tickFn,
+  });
 
   const asyncCode = prepareAsyncPython(code);
   onStatus('運行中（即時執行 AI 生成程式碼）');
