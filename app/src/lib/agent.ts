@@ -10,7 +10,7 @@ const SYSTEM_PROMPT = `你是資深嵌入式與遊戲開發工程師，專精於
 2. 畫面必須為 240x320 全螢幕場景美術與動畫，不可用表單卡片拼湊；角色需有 pixelRows 或簡潔 SVG。
 3. 三鍵在每個狀態（開始／遊玩／暫停／結束）都要有清楚定義（無死鍵）。
 4. 若需保存進度（最高分／收藏），請使用獨立 namespace 的 NVS，並加上版本與校驗，絕不可每幀寫入。
-5. 只輸出嚴格合法的 JSON（不要加 markdown 圍欄以外的多餘文字），格式如下：
+5. 請保持精簡思考並直接輸出嚴格合法的 JSON（不要加 markdown 圍欄以外的多餘文字），格式如下：
 {
   "title": "應用名稱（繁體中文）",
   "category": "game | learning | tool",
@@ -151,7 +151,7 @@ export async function runCodingAgent(opts: AgentRunOptions): Promise<AgentRunRes
         { role: 'user', content: userContent },
       ],
       temperature: 0.4,
-      max_tokens: 4096,
+      max_tokens: 8192,
     }),
   });
 
@@ -161,16 +161,46 @@ export async function runCodingAgent(opts: AgentRunOptions): Promise<AgentRunRes
   }
 
   const data = (await res.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
+    choices?: Array<{
+      finish_reason?: string;
+      message?: {
+        content?: string | Array<{ type?: string; text?: string }> | null;
+        reasoning_content?: string | null;
+      };
+    }>;
     usage?: { prompt_tokens?: number; completion_tokens?: number };
   };
 
-  const content = data.choices?.[0]?.message?.content;
-  if (!content) {
-    throw new Error('模型未回傳任何文字內容。');
+  const choice = data.choices?.[0];
+  const rawContent = choice?.message?.content;
+  let content = '';
+  if (typeof rawContent === 'string') {
+    content = rawContent;
+  } else if (Array.isArray(rawContent)) {
+    content = rawContent
+      .map((part) => (typeof part?.text === 'string' ? part.text : ''))
+      .join('\n');
   }
 
-  const payload = extractJsonFromText(content);
+  // 若思考型模型把 token 用完導致 content 為空，嘗試從 reasoning_content 搶救 JSON
+  const reasoning = choice?.message?.reasoning_content || '';
+  let payload: GeneratedAppPayload;
+  if (content.trim()) {
+    payload = extractJsonFromText(content);
+  } else if (reasoning.trim()) {
+    try {
+      payload = extractJsonFromText(reasoning);
+    } catch {
+      const reason = choice?.finish_reason || 'unknown';
+      const compTokens = data.usage?.completion_tokens ?? 0;
+      throw new Error(
+        `模型僅回傳思考過程而未輸出最終內容（finish_reason=${reason}, completion_tokens=${compTokens}）。請縮短提示詞或切換至非思考模型（如 deepseek-chat）再試。`
+      );
+    }
+  } else {
+    const reason = choice?.finish_reason || 'unknown';
+    throw new Error(`模型未回傳任何文字內容（finish_reason=${reason}）。`);
+  }
   return {
     payload,
     promptTokens: data.usage?.prompt_tokens ?? estimatePromptTokens(prompt, Boolean(imageDataUrl), existingCode),
