@@ -6,16 +6,24 @@ const SYSTEM_PROMPT = `你是資深嵌入式與遊戲開發工程師，專精於
 請根據使用者需求，為路線 1B（MicroPython Runtime + LittleFS 資產）設計高品質、高視覺水準的完整應用。
 
 標準 passport_sdk 唯一 API（嚴禁臆造其他方法名稱）：
-- 匯入：from passport_sdk import screen, keys, nvs
+- 匯入：from passport_sdk import screen, keys, nvs, audio
 - 螢幕繪圖（240x320，色碼可用 24-bit 0xRRGGBB 或 16-bit RGB565）：
-  - screen.clear(color)
+  - screen.clear(color) / screen.fill(color)
+  - screen.gradient_v(x, y, w, h, top_color, bottom_color)  # 垂直線性漸層（極適合背景與主舞台）
   - screen.fill_rect(x, y, w, h, color)
   - screen.rect(x, y, w, h, color)
+  - screen.fill_round_rect(x, y, w, h, r, color)            # 圓角實心卡片與膠囊按鈕
+  - screen.round_rect(x, y, w, h, r, color)                 # 圓角描邊框
+  - screen.sprite_map(x, y, rows, palette_dict, scale)      # 多色像素角色渲染（rows 為字串陣列，'.' 為透明）
   - screen.circle(x, y, r, color)
   - screen.line(x1, y1, x2, y2, color)
   - screen.pixel(x, y, color)
   - screen.text(x, y, str_text, color, scale)
   - screen.flush()
+- 音效合成（務必在互動與狀態切換時呼叫，讓裝置有清脆聲響）：
+  - audio.play_sfx(name)  # 內建：'woodfish'（空靈木魚）, 'click', 'coin', 'jump', 'powerup', 'hit', 'win', 'fail'
+  - audio.tone(freq, duration_ms, wave='sine', volume=0.25)  # wave: 'sine'|'square'|'triangle'|'sawtooth'
+  - audio.melody(notes)   # 例如 [['C5', 100], ['E5', 100], ['G5', 180]]
 - 三鍵輸入：
   - 常數：keys.UP, keys.DOWN, keys.CONFIRM
   - keys.pressed(k) -> bool（短按放開觸發一次）
@@ -28,8 +36,8 @@ const SYSTEM_PROMPT = `你是資深嵌入式與遊戲開發工程師，專精於
 
 硬性 UI/UX 與程式規範：
 1. 所有介面文字與注釋必須使用「繁體中文（台灣）」，禁止簡體字、禁止用 emoji 當角色。
-2. 高水準 240x320 美術設計：必須有深色高對比色盤、多層背景／裝飾元素、像素角色或物件動畫（例如敲木魚要有震動波紋、浮動功德+1、背景蓮花／光暈動畫；遊戲要有視差背景、粒子與血條/進度條），禁止簡陋純文字列表或 TODO。
-3. 完整狀態機：標題畫面、遊玩／使用畫面、暫停畫面、結算／重玩畫面；每個狀態的三鍵都要有清楚定義與底部操作提示列，無死鍵。
+2. 禁止簡陋純文字列表或 TODO；必須善用 gradient_v、fill_round_rect、round_rect 與 sprite_map 打造精品級 240x320 掌機畫面。
+3. 完整狀態機：標題畫面、遊玩／使用畫面、暫停畫面、結算／重玩畫面；每個狀態的三鍵都要有清楚定義，無死鍵。
 4. NVS 須含版本與校驗碼，僅在狀態變化或定時（>=1500ms）寫入，絕不可每幀寫入。
 5. 請保持精簡思考並直接輸出嚴格合法的 JSON（不要加 markdown 圍欄以外的多餘文字），格式如下：
 {
@@ -132,6 +140,28 @@ export async function testApiConnection(config: ByokConfig, apiKey: string): Pro
   }
 }
 
+/**
+ * 隱藏結構化「美術總監＋音效」設計藍圖擴充器：
+ * 即便使用者只輸入極簡主題（例如「敲木魚」、「太空貓」），也在送交模型前自動補全
+ * 240x320 黃金三段式排版、多層景深色盤、像素精靈與微互動音效規格。
+ */
+function buildStructuredDesignBrief(userPrompt: string, category: AppCategory): string {
+  const categoryName = category === 'game' ? '遊戲' : category === 'learning' ? '學習' : '工具';
+  return `應用類型：${categoryName}
+使用者原始主題／需求：
+${userPrompt.trim()}
+
+【隱藏結構化設計規格（請自動融入實作，無需向使用者重複）】
+1. 黃金三段式版面（240x320）：
+   - 頂部 HUD（y: 0~34）：使用 fill_round_rect 膠囊／半深色頂欄顯示標題、核心數值（分數/功德/倒數）與狀態標籤。
+   - 中央主舞台（y: 38~284）：必須先用 screen.gradient_v 畫出富有氛圍的漸層夜空/書桌/星雲背景，疊加動態微粒或視差裝飾，再用 screen.sprite_map 繪製至少 1 個 12x12~16x16 的精緻多色像素主角／道具（含高光與陰影色階）並搭配動畫！
+   - 底部操作膠囊（y: 288~318）：使用 fill_round_rect + round_rect 清楚標示 Up / Confirm / Down 當前操作，文字置中不裁切。
+2. 大師級色盤與層次：選用和諧且高對比的深色背景（如 #0b1020 -> #16213e）搭配 1 個主亮色（如暖金 #fbbf24 或青藍 #38bdf8）與 1 個強調色，避免刺眼純白大面積鋪底。
+3. 微互動與音效（Game Juice）：
+   - 每次點擊、跳躍、敲擊、得分、切換選單或過關，**必須**呼叫 audio.play_sfx(...)（例如 'woodfish' / 'click' / 'coin' / 'jump' / 'win'）或 audio.melody(...) 發出即時音效。
+   - 搭配視覺回饋（例如敲擊彈跳縮放、擴散圓環波紋、浮動 +1 文字或粒子火花）。`;
+}
+
 /** 呼叫 BYOK LLM 生成或修改 AI Passport 應用 */
 export async function runCodingAgent(opts: AgentRunOptions): Promise<AgentRunResult> {
   const { config, apiKey, prompt, category, existingCode, imageDataUrl, signal } = opts;
@@ -139,10 +169,7 @@ export async function runCodingAgent(opts: AgentRunOptions): Promise<AgentRunRes
     throw new Error('尚未設定 API Key，請先點擊右上角「設定」填入您的金鑰。');
   }
 
-  const userTextParts = [
-    `應用類型：${category === 'game' ? '遊戲' : category === 'learning' ? '學習' : '工具'}`,
-    `使用者需求：\n${prompt.trim()}`,
-  ];
+  const userTextParts = [buildStructuredDesignBrief(prompt, category)];
   if (existingCode?.trim()) {
     userTextParts.push(`現有程式碼（請在此基礎上進行修改與優化）：\n\`\`\`python\n${existingCode.trim()}\n\`\`\``);
   }

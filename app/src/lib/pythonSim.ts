@@ -1,4 +1,5 @@
 // 瀏覽器端 MicroPython (passport_sdk) 沙箱執行引擎（透過 Pyodide 在 240x320 Canvas 即時運行 AI 生成程式碼）
+import { playMelody, playSfx, playTone } from './soundEngine';
 
 export type PassportKey = 'up' | 'down' | 'confirm';
 
@@ -185,12 +186,91 @@ export async function startPythonSimulation(
     ctx.drawImage(backCanvas, 0, 0);
   };
 
+  /** 將 Pyodide 的 JsProxy 或原生陣列/物件安全轉為 JS 值 */
+  const toJsArray = (val: unknown): unknown[] => {
+    if (!val) return [];
+    if (Array.isArray(val)) return val;
+    const maybeProxy = val as { toJs?: () => unknown };
+    if (typeof maybeProxy.toJs === 'function') {
+      const converted = maybeProxy.toJs();
+      return Array.isArray(converted) ? converted : [];
+    }
+    return Array.from(val as Iterable<unknown>);
+  };
+
+  const toJsDict = (val: unknown): Record<string, number | string> => {
+    if (!val) return {};
+    const maybeProxy = val as { toJs?: (opts?: { dict_converter?: typeof Object.fromEntries }) => unknown };
+    if (typeof maybeProxy.toJs === 'function') {
+      const converted = maybeProxy.toJs({ dict_converter: Object.fromEntries });
+      if (converted && typeof converted === 'object') {
+        return converted as Record<string, number | string>;
+      }
+    }
+    return val as Record<string, number | string>;
+  };
+
+  const drawRoundPath = (x: number, y: number, w: number, h: number, r: number) => {
+    const rw = Math.max(0, Math.round(w));
+    const rh = Math.max(0, Math.round(h));
+    const rr = Math.max(0, Math.min(r, Math.floor(Math.min(rw, rh) / 2)));
+    const rx = Math.round(x);
+    const ry = Math.round(y);
+    bctx.beginPath();
+    bctx.moveTo(rx + rr, ry);
+    bctx.arcTo(rx + rw, ry, rx + rw, ry + rh, rr);
+    bctx.arcTo(rx + rw, ry + rh, rx, ry + rh, rr);
+    bctx.arcTo(rx, ry + rh, rx, ry, rr);
+    bctx.arcTo(rx, ry, rx + rw, ry, rr);
+    bctx.closePath();
+  };
+
   const sdkScreen = {
     clear: clearFn,
     fill: clearFn,
     fill_rect: (x: number, y: number, w: number, h: number, color = 0xffff) => {
       bctx.fillStyle = colorToCss(color);
       bctx.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h));
+    },
+    gradient_v: (x: number, y: number, w: number, h: number, topColor = 0x0b1020, bottomColor = 0x1e293b) => {
+      const rx = Math.round(x);
+      const ry = Math.round(y);
+      const rw = Math.round(w);
+      const rh = Math.round(h);
+      const grad = bctx.createLinearGradient(rx, ry, rx, ry + rh);
+      grad.addColorStop(0, colorToCss(topColor));
+      grad.addColorStop(1, colorToCss(bottomColor));
+      bctx.fillStyle = grad;
+      bctx.fillRect(rx, ry, rw, rh);
+    },
+    fill_round_rect: (x: number, y: number, w: number, h: number, r = 6, color = 0xffff) => {
+      bctx.fillStyle = colorToCss(color);
+      drawRoundPath(x, y, w, h, r);
+      bctx.fill();
+    },
+    round_rect: (x: number, y: number, w: number, h: number, r = 6, color = 0xffff) => {
+      bctx.strokeStyle = colorToCss(color);
+      bctx.lineWidth = 1;
+      drawRoundPath(x + 0.5, y + 0.5, w, h, r);
+      bctx.stroke();
+    },
+    sprite_map: (x: number, y: number, rows: unknown, palette: unknown, scale = 2) => {
+      const rowList = toJsArray(rows);
+      const pal = toJsDict(palette);
+      const s = Math.max(1, Math.round(Number(scale) || 1));
+      const sx = Math.round(x);
+      const sy = Math.round(y);
+      for (let ry = 0; ry < rowList.length; ry++) {
+        const line = String(rowList[ry] ?? '');
+        for (let rx = 0; rx < line.length; rx++) {
+          const ch = line[rx];
+          if (ch === '.' || ch === ' ') continue;
+          const c = pal[ch];
+          if (c === undefined || c === null || c === 'transparent') continue;
+          bctx.fillStyle = typeof c === 'string' && c.startsWith('#') ? c : colorToCss(Number(c));
+          bctx.fillRect(sx + rx * s, sy + ry * s, s, s);
+        }
+      }
     },
     rect: rectFn,
     draw_rect: rectFn,
@@ -213,6 +293,19 @@ export async function startPythonSimulation(
     flush: flushFn,
     show: flushFn,
     update: flushFn,
+  };
+
+  const sdkAudio = {
+    tone: (freq = 440, durationMs = 100, wave = 'sine', volume = 0.25) => {
+      playTone(Number(freq), Number(durationMs), String(wave) as OscillatorType, Number(volume));
+    },
+    play_sfx: (name = 'click') => {
+      playSfx(String(name));
+    },
+    melody: (notes: unknown) => {
+      const arr = toJsArray(notes).map((item) => toJsArray(item) as [string | number, number]);
+      playMelody(arr);
+    },
   };
 
   const sdkKeys = {
@@ -268,6 +361,7 @@ export async function startPythonSimulation(
     screen: sdkScreen,
     keys: sdkKeys,
     nvs: sdkNvs,
+    audio: sdkAudio,
     _tick: tickFn,
   });
 

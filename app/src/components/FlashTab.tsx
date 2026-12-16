@@ -1,8 +1,8 @@
 // ⚡ 刷機分頁：6 項硬性檢查 + Web Serial / Android 偵測 + esptool-js 燒錄
 import React, { useEffect, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Download, Upload, Usb, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Download, Search, Upload, Usb, XCircle } from 'lucide-react';
 import { inspectEsp32MergedBin } from '../lib/esp32Binary';
-import { detectFlashEnvironment, flashMergedBinViaSerial } from '../lib/flasher';
+import { detectFlashEnvironment, flashMergedBinViaSerial, runDeviceDiagnostic } from '../lib/flasher';
 import { fetchOfficialTemplateBin, OFFICIAL_TEMPLATES } from '../lib/storage';
 import type { BinaryInspectionResult, WorkshopProject } from '../lib/types';
 
@@ -21,6 +21,7 @@ export const FlashTab: React.FC<FlashTabProps> = ({
   const [activeFileName, setActiveFileName] = useState('firmware.bin');
   const [inspection, setInspection] = useState<BinaryInspectionResult | null>(null);
   const [nvsConfirmed, setNvsConfirmed] = useState(false);
+  const [allowAllUsb, setAllowAllUsb] = useState(false);
   const [hwVerified, setHwVerified] = useState<{ chipName: string; flashSizeMB: number } | null>(null);
   const [isFlashing, setIsFlashing] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -91,6 +92,7 @@ export const FlashTab: React.FC<FlashTabProps> = ({
         onLog: (msg) => setLogs((prev) => [...prev.slice(-40), msg]),
         onProgress: (pct) => setProgress(pct),
         onHardwareVerified: (info) => setHwVerified(info),
+        allowAllUsbDevices: allowAllUsb,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -225,7 +227,50 @@ export const FlashTab: React.FC<FlashTabProps> = ({
 
       {/* 環境偵測與燒錄按鈕 */}
       <div className="card">
+        <div
+          style={{
+            padding: 10,
+            borderRadius: 12,
+            background: 'rgba(56, 189, 248, 0.08)',
+            border: '1px solid rgba(56, 189, 248, 0.3)',
+            fontSize: 12,
+            lineHeight: 1.5,
+            color: '#e0f2fe',
+          }}
+        >
+          <strong>⚠️ 連線前必看：</strong>請先按 AI Passport 電源鍵（長按 0.5 秒開機）或功能鍵讓<strong>螢幕保持亮起</strong>！裝置休眠／關機時會關閉原生 USB（<code>USB JTAG/serial debug unit</code>），電腦與手機 OTG 都會顯示「找不到相容的裝置」。
+        </div>
+
         <div className="muted-text">{env.guideText}</div>
+
+        {env.isAndroid && !env.hasWebSerial && env.hasWebUsb && (
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: '#cbd5e1', cursor: 'pointer' }}>
+            <input
+              type="checkbox"
+              checked={allowAllUsb}
+              onChange={(e) => setAllowAllUsb(e.target.checked)}
+            />
+            <span>顯示全部 OTG USB 裝置（若預設清單找不到裝置時勾選）</span>
+          </label>
+        )}
+
+        <div style={{ display: 'flex', gap: 8 }}>
+          <button
+            type="button"
+            className="btn btn-sm"
+            disabled={isFlashing || (!env.hasWebSerial && !env.hasWebUsb)}
+            onClick={async () => {
+              setLogs(['開始 USB / OTG 硬體偵測...']);
+              try {
+                await runDeviceDiagnostic((m) => setLogs((prev) => [...prev, m]), allowAllUsb || true);
+              } catch (err) {
+                setLogs((prev) => [...prev, `❌ 偵測取消或失敗：${err instanceof Error ? err.message : String(err)}`]);
+              }
+            }}
+          >
+            <Search size={15} /> 測試 USB / OTG 裝置偵測
+          </button>
+        </div>
 
         <button
           type="button"

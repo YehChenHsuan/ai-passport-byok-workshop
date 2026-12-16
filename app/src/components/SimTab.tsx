@@ -1,7 +1,8 @@
 // ▶ 模擬分頁：240×320 AI Passport 螢幕 + 上／確定／下三鍵（支援即時執行 AI 生成的 main.py）
 import React, { useEffect, useRef, useState } from 'react';
-import { Camera, ExternalLink, Pause, Play, RotateCcw, Wrench } from 'lucide-react';
+import { Camera, ExternalLink, Pause, Play, RotateCcw, Volume2, VolumeX, Wrench } from 'lucide-react';
 import { startPythonSimulation, type PassportKey, type SimKeyController } from '../lib/pythonSim';
+import { isAudioMuted, setAudioMuted, unlockAudio } from '../lib/soundEngine';
 import { OFFICIAL_TEMPLATES } from '../lib/storage';
 import type { WorkshopProject } from '../lib/types';
 
@@ -22,6 +23,7 @@ export const SimTab: React.FC<SimTabProps> = ({
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [isPaused, setIsPaused] = useState(false);
+  const [muted, setMuted] = useState(() => isAudioMuted());
   const [pressedKey, setPressedKey] = useState<PassportKey | null>(null);
   const [simStatus, setSimStatus] = useState('待命中');
   const [simError, setSimError] = useState('');
@@ -128,6 +130,7 @@ export const SimTab: React.FC<SimTabProps> = ({
   }, [selectedProject, selectedTemplate, restartNonce]);
 
   const handlePressStart = (key: PassportKey) => {
+    unlockAudio();
     setPressedKey(key);
     keyCtrlRef.current.down.add(key);
     longPressedRef.current = false;
@@ -185,6 +188,19 @@ export const SimTab: React.FC<SimTabProps> = ({
               ))}
             </optgroup>
           </select>
+          <button
+            type="button"
+            className="btn btn-sm"
+            title={muted ? '開啟音效' : '靜音'}
+            onClick={() => {
+              const next = !muted;
+              setMuted(next);
+              setAudioMuted(next);
+              if (!next) unlockAudio();
+            }}
+          >
+            {muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
+          </button>
           <button
             type="button"
             className="btn btn-sm"

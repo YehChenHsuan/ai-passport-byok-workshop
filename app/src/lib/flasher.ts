@@ -1,6 +1,6 @@
-// ESP32-C3 瀏覽器端刷機模組（支援桌面 Web Serial 與 Android Chrome WebUSB OTG 橋接）
+// ESP32-C3 瀏覽器端刷機模組（桌面保留原生 Web Serial 460800；Android Chrome 使用自建無死鎖 WebUSB OTG 驅動）
 import { ESPLoader, Transport } from 'esptool-js';
-import { serial as webUsbSerialPolyfill } from 'web-serial-polyfill';
+import { diagnoseWebUsbDevice, requestWebUsbSerialPort } from './webUsbSerial';
 
 export interface FlashDeviceEnv {
   isIos: boolean;
@@ -37,7 +37,7 @@ export function detectFlashEnvironment(): FlashDeviceEnv {
       hasWebUsb,
       canFlash: true,
       guideText: isAndroid
-        ? '偵測到支援 Web Serial，請接上 USB OTG 傳輸線並保持前景供電。'
+        ? '偵測到支援 Web Serial，請接上 USB OTG 傳輸線並保持螢幕亮起。'
         : '支援桌面 Chrome / Edge Web Serial，將從 0x0 燒錄完整 merged .bin。',
     };
   }
@@ -49,7 +49,7 @@ export function detectFlashEnvironment(): FlashDeviceEnv {
       hasWebSerial: false,
       hasWebUsb: true,
       canFlash: true,
-      guideText: '已啟用 Android WebUSB OTG 橋接模式：請接上 OTG 線並保持螢幕亮起與供電，點擊下方按鈕選取 USB 裝置即可燒錄。',
+      guideText: '已啟用 Android WebUSB OTG 自建驅動：請接上 OTG 線並保持 AI Passport 螢幕亮起，點擊下方按鈕選取裝置即可燒錄。',
     };
   }
 
@@ -67,10 +67,33 @@ export interface FlashCallbacks {
   onLog: (msg: string) => void;
   onProgress: (percent: number) => void;
   onHardwareVerified: (info: { chipName: string; flashSizeMB: number }) => void;
+  allowAllUsbDevices?: boolean;
+}
+
+/** 執行一次免燒錄的 USB / OTG 硬體偵測診斷 */
+export async function runDeviceDiagnostic(onLog: (msg: string) => void, allowAllUsbDevices = true): Promise<void> {
+  const env = detectFlashEnvironment();
+  if (env.hasWebSerial) {
+    const navSerial = (navigator as unknown as { serial?: { requestPort: () => Promise<{ getInfo: () => { usbVendorId?: number; usbProductId?: number } }> } }).serial!;
+    onLog('正在呼叫瀏覽器序列埠選擇器（無篩選條件）...');
+    const port = await navSerial.requestPort();
+    const info = port.getInfo();
+    const vid = info.usbVendorId ? `0x${info.usbVendorId.toString(16).padStart(4, '0')}` : '未知';
+    const pid = info.usbProductId ? `0x${info.usbProductId.toString(16).padStart(4, '0')}` : '未知';
+    onLog(`✅ 已偵測到序列埠：VID=${vid}, PID=${pid}`);
+    return;
+  }
+  if (env.hasWebUsb) {
+    onLog('正在呼叫 Android WebUSB OTG 裝置選擇器...');
+    const lines = await diagnoseWebUsbDevice(allowAllUsbDevices);
+    for (const line of lines) onLog(line);
+    return;
+  }
+  onLog('目前環境不支援 Web Serial 或 WebUSB。');
 }
 
 /**
- * 透過 Web Serial（桌面）或 WebUSB Polyfill（Android Chrome OTG）連接實體 AI Passport (ESP32-C3)，
+ * 透過 Web Serial（桌面）或自建 WebUSB OTG 驅動（Android Chrome）連接實體 AI Passport (ESP32-C3)，
  * 驗證晶片型號與 Flash 容量後從 0x0 燒錄
  */
 export async function flashMergedBinViaSerial(
@@ -82,11 +105,13 @@ export async function flashMergedBinViaSerial(
   const hasWebUsb = 'usb' in navigator;
 
   let port: SerialPortLike;
+  let usingWebUsb = false;
   if (navSerial) {
     port = await navSerial.requestPort();
   } else if (hasWebUsb) {
-    callbacks.onLog('使用 Android WebUSB OTG 橋接層選取裝置...');
-    port = (await webUsbSerialPolyfill.requestPort()) as unknown as SerialPortLike;
+    usingWebUsb = true;
+    callbacks.onLog('使用 Android WebUSB OTG 自建驅動選取裝置...');
+    port = (await requestWebUsbSerialPort(Boolean(callbacks.allowAllUsbDevices))) as unknown as SerialPortLike;
   } else {
     throw new Error('瀏覽器不支援 Web Serial 或 WebUSB API。');
   }
@@ -101,9 +126,10 @@ export async function flashMergedBinViaSerial(
     },
   };
 
+  // Android WebUSB 原生 USB-Serial-JTAG 維持 115200 避免重新協商波特率斷線；桌面維持 460800 高速燒錄
   const loader = new ESPLoader({
     transport,
-    baudrate: 460800,
+    baudrate: usingWebUsb ? 115200 : 460800,
     romBaudrate: 115200,
     terminal,
   });
@@ -151,6 +177,12 @@ export async function flashMergedBinViaSerial(
 
     callbacks.onLog('燒錄完成！正在重啟裝置...');
     await loader.after();
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.includes('Failed to connect') || msg.includes('No serial data') || msg.includes('timeout')) {
+      callbacks.onLog('💡 排錯提示：若卡在連線中，請確認 AI Passport 螢幕已亮起，或先按住主按鍵（GPIO0）再插上 USB 線進入下載模式後重試。');
+    }
+    throw err;
   } finally {
     await transport.disconnect();
   }
