@@ -29,6 +29,8 @@ jobs:
         run: |
           curl -sSL --retry 3 https://github.com/pocketpy/pocketpy/releases/download/v2.2.1/pocketpy.h -o /tmp/ai-passport/main/pocketpy.h
           curl -sSL --retry 3 https://github.com/pocketpy/pocketpy/releases/download/v2.2.1/pocketpy.c -o /tmp/ai-passport/main/pocketpy.c
+          sed -i 's/#define kPoolArenaSize (120 \* 1024)/#define kPoolArenaSize (12 * 1024)/' /tmp/ai-passport/main/pocketpy.c
+          sed -i 's/"src\/bsp_display_lvgl.c"//g; s/esp_lvgl_port//g' /tmp/ai-passport/components/bsp/CMakeLists.txt
           cat << 'EOF' > /tmp/ai-passport/main/CMakeLists.txt
           idf_component_register(
               SRCS "runtime_main.c"
@@ -51,7 +53,11 @@ jobs:
         shell: bash
         run: |
           . /opt/esp/idf/export.sh
-          SDKCONFIG_DEFAULTS=sdkconfig.defaults idf.py -D IDF_TARGET=esp32c3 build
+          if ! SDKCONFIG_DEFAULTS=sdkconfig.defaults idf.py -D IDF_TARGET=esp32c3 build; then
+            echo "=== LARGEST OBJECTS IN .bss / .data ==="
+            riscv32-esp-elf-nm --size-sort -S -r build/esp-idf/main/libmain.a | head -n 30 || true
+            exit 1
+          fi
           idf.py merge-bin -o /tmp/base-runtime.bin
           ls -lh /tmp/base-runtime.bin
 
