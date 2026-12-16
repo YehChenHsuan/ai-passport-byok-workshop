@@ -54,8 +54,12 @@ jobs:
         run: |
           . /opt/esp/idf/export.sh
           if ! SDKCONFIG_DEFAULTS=sdkconfig.defaults idf.py -D IDF_TARGET=esp32c3 build; then
-            echo "=== LARGEST OBJECTS IN .bss / .data ==="
-            riscv32-esp-elf-nm --size-sort -S -r build/esp-idf/main/libmain.a | head -n 30 || true
+            echo "=== LARGEST .a BY DATA+BSS ==="
+            riscv32-esp-elf-size build/esp-idf/*/*.a | awk 'NR==1 || ($2+$3) > 2048' | sort -k2 -nr | head -n 30 || true
+            echo "=== POCKETPY.C.OBJ SECTIONS ==="
+            riscv32-esp-elf-size -A build/esp-idf/main/CMakeFiles/__idf_main.dir/pocketpy.c.obj || true
+            echo "=== MAP TOP .dram0.bss ==="
+            grep -E "^\s+\.bss\.|^\s+\.dram0" build/FoloToy-AI-Passport.map | head -n 40 || true
             exit 1
           fi
           idf.py merge-bin -o /tmp/base-runtime.bin
