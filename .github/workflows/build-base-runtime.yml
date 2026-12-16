@@ -21,6 +21,7 @@ jobs:
           mkdir -p /tmp/ai-passport/main
           cp -r firmware-base/official-bsp/* /tmp/ai-passport/
           cp firmware-base/partitions.csv /tmp/ai-passport/partitions.csv
+          sed -i '/^CONFIG_BT_/d; /^CONFIG_LV_/d' /tmp/ai-passport/sdkconfig.defaults
           cat firmware-base/sdkconfig.append >> /tmp/ai-passport/sdkconfig.defaults
           cp firmware-base/runtime_main.c /tmp/ai-passport/main/runtime_main.c
 
