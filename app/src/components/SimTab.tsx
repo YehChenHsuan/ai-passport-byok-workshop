@@ -1,6 +1,6 @@
 // ▶ 模擬分頁：240×320 AI Passport 螢幕 + 上／確定／下三鍵（支援即時執行 AI 生成的 main.py）
 import React, { useEffect, useRef, useState } from 'react';
-import { Camera, ExternalLink, Pause, Play, RotateCcw } from 'lucide-react';
+import { Camera, ExternalLink, Pause, Play, RotateCcw, Wrench } from 'lucide-react';
 import { startPythonSimulation, type PassportKey, type SimKeyController } from '../lib/pythonSim';
 import { OFFICIAL_TEMPLATES } from '../lib/storage';
 import type { WorkshopProject } from '../lib/types';
@@ -10,6 +10,7 @@ interface SimTabProps {
   selectedSimId: string;
   onSelectSimId: (id: string) => void;
   onCaptureForAi: (dataUrl: string) => void;
+  onFixErrorWithAi: (projectId: string, errorMsg: string) => void;
 }
 
 export const SimTab: React.FC<SimTabProps> = ({
@@ -17,6 +18,7 @@ export const SimTab: React.FC<SimTabProps> = ({
   selectedSimId,
   onSelectSimId,
   onCaptureForAi,
+  onFixErrorWithAi,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [isPaused, setIsPaused] = useState(false);
@@ -207,9 +209,20 @@ export const SimTab: React.FC<SimTabProps> = ({
           狀態：{simStatus}
         </div>
         {simError && (
-          <pre className="code-box" style={{ color: '#fca5a5', maxHeight: 110, marginTop: 4 }}>
-            {simError}
-          </pre>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 4 }}>
+            <pre className="code-box" style={{ color: '#fca5a5', maxHeight: 110, margin: 0 }}>
+              {simError}
+            </pre>
+            {selectedProject && (
+              <button
+                type="button"
+                className="btn btn-sm btn-danger"
+                onClick={() => onFixErrorWithAi(selectedProject.id, simError)}
+              >
+                <Wrench size={14} /> 一鍵交給 AI 自動修復此錯誤
+              </button>
+            )}
+          </div>
         )}
       </div>
 

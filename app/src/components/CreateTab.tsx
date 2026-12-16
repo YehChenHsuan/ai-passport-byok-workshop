@@ -29,6 +29,8 @@ interface CreateTabProps {
   onSimulateProject: (projectId: string) => void;
   capturedSimImage: string | null;
   onClearCapturedSimImage: () => void;
+  pendingFixRequest: { projectId: string; promptText: string } | null;
+  onClearPendingFixRequest: () => void;
 }
 
 export const CreateTab: React.FC<CreateTabProps> = ({
@@ -40,6 +42,8 @@ export const CreateTab: React.FC<CreateTabProps> = ({
   onSimulateProject,
   capturedSimImage,
   onClearCapturedSimImage,
+  pendingFixRequest,
+  onClearPendingFixRequest,
 }) => {
   const [category, setCategory] = useState<AppCategory>('game');
   const [prompt, setPrompt] = useState('');
@@ -53,6 +57,14 @@ export const CreateTab: React.FC<CreateTabProps> = ({
 
   const abortRef = useRef<AbortController | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  React.useEffect(() => {
+    if (pendingFixRequest) {
+      setEditingProjectId(pendingFixRequest.projectId);
+      setPrompt(pendingFixRequest.promptText);
+      onClearPendingFixRequest();
+    }
+  }, [pendingFixRequest, onClearPendingFixRequest]);
 
   const activeImage = uploadedImage || capturedSimImage;
   const currentPreset = PROVIDER_PRESETS.find((p) => p.id === config.provider);

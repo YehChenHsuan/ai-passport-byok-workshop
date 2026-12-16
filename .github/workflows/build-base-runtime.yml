@@ -1,0 +1,26 @@
+name: Build Official BSP Firmware (ESP-IDF 5.5.3)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-official-bsp:
+    runs-on: ubuntu-latest
+    container:
+      image: espressif/idf:v5.5.3
+    steps:
+      - name: Clone official FoloToy ai-passport repository
+        run: |
+          git clone --depth 1 https://gitee.com/FoloToy/ai-passport.git /tmp/ai-passport
+
+      - name: Build and validate merged firmware
+        working-directory: /tmp/ai-passport
+        run: |
+          ./tools/validate.sh --firmware
+
+      - name: Upload merged firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-passport-official-merged-bin
+          path: /tmp/ai-passport/build/merged-firmware.bin
+          if-no-files-found: warn

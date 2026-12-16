@@ -21,6 +21,7 @@ export const App: React.FC = () => {
   const [selectedSimId, setSelectedSimId] = useState<string>(OFFICIAL_TEMPLATES[0].id);
   const [selectedFlashId, setSelectedFlashId] = useState<string>(OFFICIAL_TEMPLATES[0].id);
   const [capturedSimImage, setCapturedSimImage] = useState<string | null>(null);
+  const [pendingFixRequest, setPendingFixRequest] = useState<{ projectId: string; promptText: string } | null>(null);
   const [isOnline, setIsOnline] = useState<boolean>(navigator.onLine);
 
   const refreshProjects = useCallback(async () => {
@@ -73,6 +74,8 @@ export const App: React.FC = () => {
             }}
             capturedSimImage={capturedSimImage}
             onClearCapturedSimImage={() => setCapturedSimImage(null)}
+            pendingFixRequest={pendingFixRequest}
+            onClearPendingFixRequest={() => setPendingFixRequest(null)}
           />
         )}
 
@@ -83,6 +86,13 @@ export const App: React.FC = () => {
             onSelectSimId={setSelectedSimId}
             onCaptureForAi={(dataUrl) => {
               setCapturedSimImage(dataUrl);
+              setActiveTab('create');
+            }}
+            onFixErrorWithAi={(projectId, errorMsg) => {
+              setPendingFixRequest({
+                projectId,
+                promptText: `模擬器執行時發生以下錯誤，請修正 main.py 並確保完全符合 passport_sdk 規範：\n${errorMsg.slice(0, 600)}`,
+              });
               setActiveTab('create');
             }}
           />
