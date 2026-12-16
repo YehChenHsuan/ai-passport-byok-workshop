@@ -137,8 +137,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             className="input"
             value={draftConfig.model}
             onChange={(e) => setDraftConfig((prev) => ({ ...prev, model: e.target.value }))}
-            placeholder="例如 deepseek-flash"
+            placeholder="例如 deepseek-chat"
           />
+          {draftConfig.provider === 'deepseek' && (
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className={`btn btn-sm ${draftConfig.model === 'deepseek-chat' ? 'btn-primary' : ''}`}
+                onClick={() => setDraftConfig((prev) => ({ ...prev, model: 'deepseek-chat' }))}
+              >
+                deepseek-chat（推薦快速）
+              </button>
+              <button
+                type="button"
+                className={`btn btn-sm ${draftConfig.model === 'deepseek-flash' ? 'btn-primary' : ''}`}
+                onClick={() => setDraftConfig((prev) => ({ ...prev, model: 'deepseek-flash' }))}
+              >
+                deepseek-flash（思考型）
+              </button>
+            </div>
+          )}
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>

@@ -14,9 +14,9 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     id: 'deepseek',
     label: 'DeepSeek 官方',
     baseUrl: 'https://api.deepseek.com',
-    defaultModel: 'deepseek-flash',
+    defaultModel: 'deepseek-chat',
     supportsVision: false,
-    note: '預設推薦（deepseek-flash，2026-12-14 起由 DeepSeek-V4.1-Flash-1214 提供服務）；純文字寫碼極快且成本低。',
+    note: '預設推薦 deepseek-chat（非思考快速模式，最穩定產出 JSON）；亦可在下方切換 deepseek-flash（思考型）。',
   },
   {
     id: 'openai',
@@ -47,7 +47,7 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
 export const DEFAULT_BYOK_CONFIG: ByokConfig = {
   provider: 'deepseek',
   baseUrl: 'https://api.deepseek.com',
-  model: 'deepseek-flash',
+  model: 'deepseek-chat',
   rememberKey: false,
 };
 

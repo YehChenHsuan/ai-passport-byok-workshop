@@ -137,6 +137,19 @@ export async function runCodingAgent(opts: AgentRunOptions): Promise<AgentRunRes
     : userTextParts.join('\n\n');
 
   const url = buildChatCompletionsUrl(config.baseUrl);
+  const requestBody: Record<string, unknown> = {
+    model: config.model.trim(),
+    messages: [
+      { role: 'system', content: SYSTEM_PROMPT },
+      { role: 'user', content: userContent },
+    ],
+    temperature: 0.4,
+    max_tokens: 16384,
+  };
+  if (config.provider === 'deepseek' && config.model.trim() === 'deepseek-chat') {
+    requestBody.response_format = { type: 'json_object' };
+  }
+
   const res = await fetch(url, {
     method: 'POST',
     signal,
@@ -144,15 +157,7 @@ export async function runCodingAgent(opts: AgentRunOptions): Promise<AgentRunRes
       'Content-Type': 'application/json',
       Authorization: `Bearer ${apiKey.trim()}`,
     },
-    body: JSON.stringify({
-      model: config.model.trim(),
-      messages: [
-        { role: 'system', content: SYSTEM_PROMPT },
-        { role: 'user', content: userContent },
-      ],
-      temperature: 0.4,
-      max_tokens: 8192,
-    }),
+    body: JSON.stringify(requestBody),
   });
 
   if (!res.ok) {
