@@ -31,14 +31,9 @@ jobs:
           curl -sSL --retry 3 https://github.com/pocketpy/pocketpy/releases/download/v2.2.1/pocketpy.c -o /tmp/ai-passport/main/pocketpy.c
           sed -i 's/#define kPoolArenaSize (120 \* 1024)/#define kPoolArenaSize (12 * 1024)/' /tmp/ai-passport/main/pocketpy.c
           sed -i 's/#define PK_VM_STACK_SIZE        16384/#define PK_VM_STACK_SIZE        1024/' /tmp/ai-passport/main/pocketpy.h
-          python3 -c '
-p = "/tmp/ai-passport/main/pocketpy.c"
-s = open(p).read()
-s = s.replace("NameBucket* table[0x10000];", "NameBucket* table[0x400];")
-s = s.replace("for(int i = 0; i < 0x10000; i++)", "for(int i = 0; i < 0x400; i++)")
-s = s.replace("int index = hash & 0xFFFF;", "int index = hash & 0x3FF;")
-open(p, "w").write(s)
-'
+          sed -i 's/NameBucket\* table\[0x10000\];/NameBucket* table[0x400];/' /tmp/ai-passport/main/pocketpy.c
+          sed -i 's/for(int i = 0; i < 0x10000; i++)/for(int i = 0; i < 0x400; i++)/' /tmp/ai-passport/main/pocketpy.c
+          sed -i 's/int index = hash & 0xFFFF;/int index = hash \& 0x3FF;/' /tmp/ai-passport/main/pocketpy.c
           sed -i 's/"src\/bsp_display_lvgl.c"//g; s/esp_lvgl_port//g' /tmp/ai-passport/components/bsp/CMakeLists.txt
           cat << 'EOF' > /tmp/ai-passport/main/CMakeLists.txt
           idf_component_register(
