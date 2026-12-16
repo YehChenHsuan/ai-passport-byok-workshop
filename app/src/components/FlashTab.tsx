@@ -21,7 +21,7 @@ export const FlashTab: React.FC<FlashTabProps> = ({
   const [activeFileName, setActiveFileName] = useState('firmware.bin');
   const [inspection, setInspection] = useState<BinaryInspectionResult | null>(null);
   const [nvsConfirmed, setNvsConfirmed] = useState(false);
-  const [allowAllUsb, setAllowAllUsb] = useState(false);
+  const [allowAllUsb, setAllowAllUsb] = useState(true);
   const [hwVerified, setHwVerified] = useState<{ chipName: string; flashSizeMB: number } | null>(null);
   const [isFlashing, setIsFlashing] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -234,11 +234,18 @@ export const FlashTab: React.FC<FlashTabProps> = ({
             background: 'rgba(56, 189, 248, 0.08)',
             border: '1px solid rgba(56, 189, 248, 0.3)',
             fontSize: 12,
-            lineHeight: 1.5,
+            lineHeight: 1.55,
             color: '#e0f2fe',
           }}
         >
-          <strong>⚠️ 連線前必看：</strong>請先按 AI Passport 電源鍵（長按 0.5 秒開機）或功能鍵讓<strong>螢幕保持亮起</strong>！裝置休眠／關機時會關閉原生 USB（<code>USB JTAG/serial debug unit</code>），電腦與手機 OTG 都會顯示「找不到相容的裝置」。
+          <div>
+            <strong>⚠️ 連線前必看：</strong>請先按 AI Passport 電源鍵（長按 0.5 秒開機）或功能鍵讓<strong>螢幕保持亮起</strong>（休眠時會關閉 USB，電腦與手機都會找不到裝置）。
+          </div>
+          <div style={{ marginTop: 6, color: '#bae6fd' }}>
+            <strong>📱 若電腦找得到、手機 OTG 卻找不到裝置：</strong>
+            <br />1. 請勿直接用「雙頭 Type-C 線」（手機常不啟動 OTG 供電），請改用 <strong>「Type-C 轉 USB-A 母頭 OTG 轉接頭」＋「電腦剛才成功的那條線」</strong>。
+            <br />2. 部分 Android 手機（OPPO / Vivo / 小米等）須先至手機「設定 → 搜尋 OTG → 開啟 OTG 連接」。
+          </div>
         </div>
 
         <div className="muted-text">{env.guideText}</div>

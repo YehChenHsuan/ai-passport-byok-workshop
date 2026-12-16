@@ -33,7 +33,8 @@ interface UsbDeviceLike {
 }
 
 const KNOWN_USB_FILTERS = [
-  { vendorId: 0x303a }, // Espressif (ESP32-C3 / S3 原生 USB-Serial-JTAG)
+  { vendorId: 0x303a, productId: 0x1001 }, // ESP32-C3 原生 USB-Serial-JTAG
+  { vendorId: 0x303a }, // Espressif 全系列
   { vendorId: 0x1a86 }, // WCH CH340 / CH341 / CH343 / CH9102
   { vendorId: 0x10c4 }, // Silicon Labs CP210x
   { vendorId: 0x0403 }, // FTDI
@@ -179,9 +180,14 @@ export class WebUsbSerialPort {
       this.packetSize = epIn.packetSize || 64;
     }
 
-    await this.device.claimInterface(this.controlIfaceNum);
+    // 優先搶佔 Bulk IN/OUT 資料通道，避免 Android 核心佔用 Control Interface 導致失敗
+    await this.device.claimInterface(this.dataIfaceNum);
     if (this.dataIfaceNum !== this.controlIfaceNum) {
-      await this.device.claimInterface(this.dataIfaceNum);
+      try {
+        await this.device.claimInterface(this.controlIfaceNum);
+      } catch {
+        // 部分 Android 機型若已由核心佔用 CDC Control Interface 仍可透過資料介面嘗試通訊
+      }
     }
 
     await this.initChip();
@@ -254,13 +260,17 @@ export class WebUsbSerialPort {
 
     if (this.protocol === 'cdc' || this.protocol === 'vendor') {
       const val = (this.dtr ? 1 : 0) | (this.rts ? 2 : 0);
-      await this.device.controlTransferOut({
-        requestType: 'class',
-        recipient: 'interface',
-        request: 0x22, // SET_CONTROL_LINE_STATE
-        value: val,
-        index: this.controlIfaceNum,
-      });
+      try {
+        await this.device.controlTransferOut({
+          requestType: 'class',
+          recipient: 'interface',
+          request: 0x22, // SET_CONTROL_LINE_STATE
+          value: val,
+          index: this.controlIfaceNum,
+        });
+      } catch {
+        // 若 Control Interface 未被 claim 時容錯放行
+      }
     } else if (this.protocol === 'cp210x') {
       const val = 0x0300 | (this.dtr ? 0x01 : 0) | (this.rts ? 0x02 : 0);
       await this.device.controlTransferOut({

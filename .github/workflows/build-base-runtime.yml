@@ -46,7 +46,9 @@ jobs:
 
       - name: Build ESP32-C3 base-runtime.bin
         working-directory: /tmp/ai-passport
+        shell: bash
         run: |
+          . /opt/esp/idf/export.sh
           SDKCONFIG_DEFAULTS=sdkconfig.defaults idf.py -D IDF_TARGET=esp32c3 build
           idf.py merge-bin -o /tmp/base-runtime.bin
           ls -lh /tmp/base-runtime.bin
