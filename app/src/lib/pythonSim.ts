@@ -135,27 +135,55 @@ export async function startPythonSimulation(
     return { stop: () => {} };
   }
 
-  const keyIndexToName = (k: number): PassportKey | null => {
+  const keyIndexToName = (k: unknown): PassportKey | null => {
     if (k === 0) return 'up';
     if (k === 1) return 'down';
     if (k === 2) return 'confirm';
+    if (typeof k === 'string') {
+      const lower = k.trim().toLowerCase();
+      if (lower === 'up' || lower === 'down' || lower === 'confirm') {
+        return lower;
+      }
+    }
     return null;
   };
 
+  const clearFn = (color = 0) => {
+    bctx.fillStyle = colorToCss(color);
+    bctx.fillRect(0, 0, 240, 320);
+  };
+  const rectFn = (x: number, y: number, w: number, h: number, color = 0xffff) => {
+    bctx.strokeStyle = colorToCss(color);
+    bctx.lineWidth = 1;
+    bctx.strokeRect(Math.round(x) + 0.5, Math.round(y) + 0.5, Math.round(w), Math.round(h));
+  };
+  const textFn = (x: number, y: number, text: unknown, color = 0xffff, scale = 1) => {
+    const s = Math.max(1, Number(scale) || 1);
+    const px = Math.round(11 * s);
+    bctx.fillStyle = colorToCss(color);
+    bctx.font = `bold ${px}px "Noto Sans TC", "Microsoft JhengHei", sans-serif`;
+    bctx.textBaseline = 'top';
+    bctx.fillText(String(text ?? ''), Math.round(x), Math.round(y));
+  };
+  const circleFn = (x: number, y: number, r: number, color = 0xffff) => {
+    bctx.fillStyle = colorToCss(color);
+    bctx.beginPath();
+    bctx.arc(x, y, Math.max(1, r), 0, Math.PI * 2);
+    bctx.fill();
+  };
+  const flushFn = () => {
+    ctx.drawImage(backCanvas, 0, 0);
+  };
+
   const sdkScreen = {
-    clear: (color = 0) => {
-      bctx.fillStyle = colorToCss(color);
-      bctx.fillRect(0, 0, 240, 320);
-    },
+    clear: clearFn,
+    fill: clearFn,
     fill_rect: (x: number, y: number, w: number, h: number, color = 0xffff) => {
       bctx.fillStyle = colorToCss(color);
       bctx.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h));
     },
-    rect: (x: number, y: number, w: number, h: number, color = 0xffff) => {
-      bctx.strokeStyle = colorToCss(color);
-      bctx.lineWidth = 1;
-      bctx.strokeRect(Math.round(x) + 0.5, Math.round(y) + 0.5, Math.round(w), Math.round(h));
-    },
+    rect: rectFn,
+    draw_rect: rectFn,
     pixel: (x: number, y: number, color = 0xffff) => {
       bctx.fillStyle = colorToCss(color);
       bctx.fillRect(Math.round(x), Math.round(y), 1, 1);
@@ -168,30 +196,20 @@ export async function startPythonSimulation(
       bctx.lineTo(x2, y2);
       bctx.stroke();
     },
-    circle: (x: number, y: number, r: number, color = 0xffff) => {
-      bctx.fillStyle = colorToCss(color);
-      bctx.beginPath();
-      bctx.arc(x, y, Math.max(1, r), 0, Math.PI * 2);
-      bctx.fill();
-    },
-    text: (x: number, y: number, text: unknown, color = 0xffff, scale = 1) => {
-      const s = Math.max(1, Number(scale) || 1);
-      const px = Math.round(11 * s);
-      bctx.fillStyle = colorToCss(color);
-      bctx.font = `bold ${px}px "Noto Sans TC", "Microsoft JhengHei", sans-serif`;
-      bctx.textBaseline = 'top';
-      bctx.fillText(String(text ?? ''), Math.round(x), Math.round(y));
-    },
-    flush: () => {
-      ctx.drawImage(backCanvas, 0, 0);
-    },
+    circle: circleFn,
+    fill_circle: circleFn,
+    text: textFn,
+    draw_text: textFn,
+    flush: flushFn,
+    show: flushFn,
+    update: flushFn,
   };
 
   const sdkKeys = {
     UP: 0,
     DOWN: 1,
     CONFIRM: 2,
-    pressed: (k: number) => {
+    pressed: (k: unknown) => {
       const name = keyIndexToName(k);
       if (!name) return false;
       if (keyCtrl.pressed.has(name)) {
@@ -200,7 +218,7 @@ export async function startPythonSimulation(
       }
       return false;
     },
-    long_pressed: (k: number) => {
+    long_pressed: (k: unknown, _ms?: number) => {
       const name = keyIndexToName(k);
       if (!name) return false;
       if (keyCtrl.longPressed.has(name)) {
@@ -209,7 +227,7 @@ export async function startPythonSimulation(
       }
       return false;
     },
-    is_down: (k: number) => {
+    is_down: (k: unknown) => {
       const name = keyIndexToName(k);
       return name ? keyCtrl.down.has(name) : false;
     },
@@ -260,3 +278,4 @@ export async function startPythonSimulation(
     },
   };
 }
+
