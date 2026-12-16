@@ -79,6 +79,8 @@ export function prepareAsyncPython(rawCode: string): string {
   code = code.replace(/^(\s*)main\s*\(\s*\)\s*$/gm, '$1await main()');
 
   const prelude = `
+import sys as _sys
+_sys.modules.pop('passport_sdk', None)
 import time as _orig_time
 import asyncio as _asyncio
 from passport_sdk import _tick as _passport_tick
@@ -120,6 +122,13 @@ export async function startPythonSimulation(
 ): Promise<RunningPythonHandle> {
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('無法建立 Canvas 2D 繪圖環境');
+
+  // 啟動時立即繪製載入背景，避免等待期間呈現全黑
+  ctx.fillStyle = '#0b1020';
+  ctx.fillRect(0, 0, 240, 320);
+  ctx.fillStyle = '#38bdf8';
+  ctx.font = 'bold 13px sans-serif';
+  ctx.fillText('正在啟動應用...', 68, 154);
 
   // 使用離屏緩衝畫布，於 screen.flush() 時一次性繪製到顯示畫布，避免閃爍
   const backCanvas = document.createElement('canvas');
@@ -270,6 +279,7 @@ export async function startPythonSimulation(
     if (msg.includes('__PASSPORT_SIM_STOPPED__') || stopped) {
       return;
     }
+    console.error('[pythonSim]', err);
     onError(msg);
   });
 
