@@ -41,7 +41,8 @@ jobs:
               PK_GC_MIN_THRESHOLD=4096
               NDEBUG=1
           )
-          target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-error -Wno-unused-function -Wno-unused-variable)
+          target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-error -Wno-unused-function -Wno-unused-variable -Wno-maybe-uninitialized -Wno-implicit-fallthrough -Wno-sign-compare -Wno-format)
+          set_source_files_properties("pocketpy.c" PROPERTIES COMPILE_FLAGS "-Wno-error -Wno-maybe-uninitialized -Wno-implicit-fallthrough -Wno-unused-function -Wno-unused-variable")
           EOF
 
       - name: Build ESP32-C3 base-runtime.bin
