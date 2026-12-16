@@ -126,3 +126,20 @@ export async function fetchOfficialTemplateBin(template: OfficialTemplateMeta): 
   }
   return await res.arrayBuffer();
 }
+
+/** 載入路線 1B 通用 Python 底座韌體（base-runtime.bin），若不存在則優雅降級回範本 A */
+export async function fetchBaseRuntimeBin(): Promise<{ buffer: ArrayBuffer; isRealPythonBase: boolean }> {
+  try {
+    const res = await fetch(`${import.meta.env.BASE_URL}bins/base-runtime.bin`);
+    if (res.ok) {
+      const buf = await res.arrayBuffer();
+      if (buf.byteLength > 0x20000) {
+        return { buffer: buf, isRealPythonBase: true };
+      }
+    }
+  } catch {
+    // 忽略網路錯誤，改走降級路徑
+  }
+  const fallback = await fetchOfficialTemplateBin(OFFICIAL_TEMPLATES[0]);
+  return { buffer: fallback, isRealPythonBase: false };
+}

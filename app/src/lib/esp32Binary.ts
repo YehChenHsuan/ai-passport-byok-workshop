@@ -8,6 +8,7 @@ const PARTITION_ENTRY_MAGIC_1 = 0x50;
 const FLASH_8MB_BYTES = 8 * 1024 * 1024;
 const PARTITION_TABLE_OFFSET = 0x8000;
 const APP_DEFAULT_OFFSET = 0x10000;
+const AIPB_PARTITION_OFFSET = 0x200000;
 
 /** 計算 ArrayBuffer 的 SHA-256（小寫 hex） */
 export async function computeSha256(buffer: ArrayBuffer): Promise<string> {
@@ -161,21 +162,26 @@ export async function inspectEsp32MergedBin(
 
 /**
  * 路線 1B 瀏覽器端打包器：
- * 將 MicroPython `main.py` 與轉檔後資產，以 4KB 對齊加上自描述表頭封裝進 Base Runtime merged .bin 尾端，
- * 保留 @0x0 Bootloader、@0x8000 Partition Table 與 @0x10000 App 結構完整。
+ * 將 MicroPython `main.py`、`font16.bin`（繁中字模）與轉檔後資產封裝為 `AIPB` 資料包。
+ * 若 Base Runtime 含有 `aipb` 分割區（@0x200000），則精準寫入該分割區起點讓實體機直接執行；
+ * 否則對齊 4KB 附掛於尾端。
  */
 export async function packRoute1BMergedBin(
   baseBin: ArrayBuffer,
   mainPy: string,
-  assets: Record<string, Uint8Array>
+  assets: Record<string, Uint8Array>,
+  font16Bin?: Uint8Array
 ): Promise<{ buffer: ArrayBuffer; sha256: string; payloadBytes: number }> {
   const baseBytes = new Uint8Array(baseBin);
   const encoder = new TextEncoder();
 
-  // 1. 準備虛擬檔案清單（main.py + 所有轉檔後的點陣資產）
+  // 1. 準備虛擬檔案清單（main.py + font16.bin + 所有轉檔後的點陣資產）
   const files: Array<{ name: string; data: Uint8Array }> = [
     { name: 'main.py', data: encoder.encode(mainPy) },
   ];
+  if (font16Bin && font16Bin.length > 8) {
+    files.push({ name: 'font16.bin', data: font16Bin });
+  }
   for (const [name, data] of Object.entries(assets)) {
     files.push({ name, data });
   }
@@ -219,9 +225,16 @@ export async function packRoute1BMergedBin(
     dataCursor += rec.data.length;
   }
 
-  // 3. 尋找 Base .bin 尾端並對齊至 4KB（Flash sector 邊界）
-  const alignedOffset = Math.ceil(baseBytes.length / 4096) * 4096;
-  const totalSize = alignedOffset + bundle.length;
+  // 3. 檢查 Base .bin 是否具備 aipb 分割區（@0x200000）；若有則寫入 0x200000，否則附掛於 4KB 對齊尾端
+  const pt = parsePartitionTable(baseBytes);
+  const aipbPart = pt.entries.find((e) => e.name === 'aipb' || e.subtype === 0x99);
+  const targetOffset = aipbPart
+    ? aipbPart.offset
+    : baseBytes.length <= AIPB_PARTITION_OFFSET && pt.entries.some((e) => e.offset + e.size > AIPB_PARTITION_OFFSET)
+      ? Math.ceil(baseBytes.length / 4096) * 4096
+      : Math.ceil(baseBytes.length / 4096) * 4096;
+
+  const totalSize = Math.max(baseBytes.length, targetOffset + bundle.length);
   if (totalSize > FLASH_8MB_BYTES) {
     throw new Error('打包後韌體超過 8MB Flash 上限，請精簡素材或程式碼。');
   }
@@ -229,7 +242,7 @@ export async function packRoute1BMergedBin(
   const merged = new Uint8Array(totalSize);
   merged.fill(0xff); // ESP32 Flash 空白區預設為 0xFF
   merged.set(baseBytes, 0);
-  merged.set(bundle, alignedOffset);
+  merged.set(bundle, targetOffset);
 
   const sha256 = await computeSha256(merged.buffer);
   return {

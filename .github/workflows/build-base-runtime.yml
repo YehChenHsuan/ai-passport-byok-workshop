@@ -15,20 +15,19 @@ jobs:
       - name: Checkout workshop repository
         uses: actions/checkout@v4
 
-      - name: Clone official FoloToy ai-passport BSP
+      - name: Prepare ESP-IDF project from bundled official BSP
         run: |
-          git clone --depth 1 https://gitee.com/FoloToy/ai-passport.git /tmp/ai-passport
-
-      - name: Download PocketPy v2.2.1 single-file C11 core
-        run: |
-          curl -sSL https://github.com/pocketpy/pocketpy/releases/download/v2.2.1/pocketpy.h -o /tmp/ai-passport/main/pocketpy.h
-          curl -sSL https://github.com/pocketpy/pocketpy/releases/download/v2.2.1/pocketpy.c -o /tmp/ai-passport/main/pocketpy.c
-
-      - name: Inject Route 1B runtime_main.c, partitions.csv, and sdkconfig
-        run: |
+          rm -rf /tmp/ai-passport
+          mkdir -p /tmp/ai-passport/main
+          cp -r firmware-base/official-bsp/* /tmp/ai-passport/
           cp firmware-base/partitions.csv /tmp/ai-passport/partitions.csv
           cat firmware-base/sdkconfig.append >> /tmp/ai-passport/sdkconfig.defaults
           cp firmware-base/runtime_main.c /tmp/ai-passport/main/runtime_main.c
+
+      - name: Download PocketPy v2.2.1 single-file C11 core
+        run: |
+          curl -sSL --retry 3 https://github.com/pocketpy/pocketpy/releases/download/v2.2.1/pocketpy.h -o /tmp/ai-passport/main/pocketpy.h
+          curl -sSL --retry 3 https://github.com/pocketpy/pocketpy/releases/download/v2.2.1/pocketpy.c -o /tmp/ai-passport/main/pocketpy.c
           cat << 'EOF' > /tmp/ai-passport/main/CMakeLists.txt
           idf_component_register(
               SRCS "runtime_main.c"

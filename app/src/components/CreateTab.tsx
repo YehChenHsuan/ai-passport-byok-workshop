@@ -6,6 +6,7 @@ import {
   Download,
   FileArchive,
   Play,
+  RefreshCw,
   Sparkles,
   Square,
   Trash2,
@@ -14,9 +15,10 @@ import {
 import { estimatePromptTokens, runCodingAgent } from '../lib/agent';
 import { compileSpriteAssets, compressImageForVision } from '../lib/assetPipeline';
 import { inspectEsp32MergedBin, packRoute1BMergedBin } from '../lib/esp32Binary';
+import { bakeFont16Atlas } from '../lib/fontBaker';
 import { PROVIDER_PRESETS } from '../lib/keyVault';
 import { exportProjectZip } from '../lib/projectZip';
-import { fetchOfficialTemplateBin, OFFICIAL_TEMPLATES, saveProject } from '../lib/storage';
+import { fetchBaseRuntimeBin, OFFICIAL_TEMPLATES, saveProject } from '../lib/storage';
 import type { AppCategory, ByokConfig, ValidationIssue, WorkshopProject } from '../lib/types';
 import { validateGeneratedApp } from '../lib/validator';
 
@@ -125,12 +127,12 @@ export const CreateTab: React.FC<CreateTabProps> = ({
         throw new Error('產出程式碼未通過安全／語法靜態檢查，已阻擋打包。');
       }
 
-      setStatusText('3/4 正在將美術 Sprite 轉為 RGB565 並打包標準 merged .bin...');
+      setStatusText('3/4 正在烘焙繁中字模、轉檔 Sprite 並打包標準 merged .bin...');
       const compiledAssets = await compileSpriteAssets(res.payload.sprites);
+      const font16 = bakeFont16Atlas(res.payload.mainPy);
 
-      // 以官方範本 A 的 ESP-IDF 骨架作為底座結構打包（路線 1B 尾端對齊封裝，完整保留 Bootloader/Partition/App）
-      const baseBin = await fetchOfficialTemplateBin(OFFICIAL_TEMPLATES[0]);
-      const packed = await packRoute1BMergedBin(baseBin, res.payload.mainPy, compiledAssets);
+      const { buffer: baseBin } = await fetchBaseRuntimeBin();
+      const packed = await packRoute1BMergedBin(baseBin, res.payload.mainPy, compiledAssets, font16);
 
       const inspect = await inspectEsp32MergedBin(packed.buffer);
       if (!inspect.valid) {
@@ -387,6 +389,36 @@ export const CreateTab: React.FC<CreateTabProps> = ({
               </div>
 
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={async () => {
+                    try {
+                      setStatusText(`正在以最新實機底座重新打包「${proj.title}」...`);
+                      const { buffer: baseBin, isRealPythonBase } = await fetchBaseRuntimeBin();
+                      const font16 = bakeFont16Atlas(proj.mainPy);
+                      const packed = await packRoute1BMergedBin(baseBin, proj.mainPy, proj.assets, font16);
+                      const updated: WorkshopProject = {
+                        ...proj,
+                        firmwareBin: packed.buffer,
+                        sha256: packed.sha256,
+                        sizeBytes: packed.buffer.byteLength,
+                        updatedAt: Date.now(),
+                      };
+                      await saveProject(updated);
+                      await onProjectsChanged();
+                      setStatusText(
+                        isRealPythonBase
+                          ? `已將「${proj.title}」升級為實機 Python 底座 (.bin ${(updated.sizeBytes / 1024).toFixed(1)} KB)，可直接刷機！`
+                          : `已重新打包「${proj.title}」（尚未偵測到 base-runtime.bin）。`
+                      );
+                    } catch (err) {
+                      setErrorText(err instanceof Error ? err.message : '重新打包失敗');
+                    }
+                  }}
+                >
+                  <RefreshCw size={14} /> 升級實機底座
+                </button>
                 <button
                   type="button"
                   className="btn btn-sm"
