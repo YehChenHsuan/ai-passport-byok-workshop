@@ -1,6 +1,7 @@
-// ▶ 模擬分頁：240×320 AI Passport 螢幕 + 上／確定／下三鍵（支援短按與 500ms 長按）
+// ▶ 模擬分頁：240×320 AI Passport 螢幕 + 上／確定／下三鍵（支援即時執行 AI 生成的 main.py）
 import React, { useEffect, useRef, useState } from 'react';
 import { Camera, ExternalLink, Pause, Play, RotateCcw } from 'lucide-react';
+import { startPythonSimulation, type PassportKey, type SimKeyController } from '../lib/pythonSim';
 import { OFFICIAL_TEMPLATES } from '../lib/storage';
 import type { WorkshopProject } from '../lib/types';
 
@@ -11,8 +12,6 @@ interface SimTabProps {
   onCaptureForAi: (dataUrl: string) => void;
 }
 
-type KeyName = 'up' | 'confirm' | 'down';
-
 export const SimTab: React.FC<SimTabProps> = ({
   projects,
   selectedSimId,
@@ -21,10 +20,18 @@ export const SimTab: React.FC<SimTabProps> = ({
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [isPaused, setIsPaused] = useState(false);
-  const [pressedKey, setPressedKey] = useState<KeyName | null>(null);
-  const [lastEventText, setLastEventText] = useState('待命中：請按三鍵操作');
-  const [score, setScore] = useState(0);
-  const [cursorY, setCursorY] = useState(140);
+  const [pressedKey, setPressedKey] = useState<PassportKey | null>(null);
+  const [simStatus, setSimStatus] = useState('待命中');
+  const [simError, setSimError] = useState('');
+  const [restartNonce, setRestartNonce] = useState(0);
+
+  const keyCtrlRef = useRef<SimKeyController>({
+    pressed: new Set(),
+    longPressed: new Set(),
+    down: new Set(),
+    paused: false,
+  });
+
   const longPressTimerRef = useRef<number | null>(null);
   const longPressedRef = useRef(false);
 
@@ -32,7 +39,10 @@ export const SimTab: React.FC<SimTabProps> = ({
 
   const selectedTemplate = OFFICIAL_TEMPLATES.find((t) => t.id === selectedSimId);
   const selectedProject = projects.find((p) => p.id === selectedSimId);
-  const activeTitle = selectedTemplate?.title || selectedProject?.title || OFFICIAL_TEMPLATES[0].title;
+
+  useEffect(() => {
+    keyCtrlRef.current.paused = isPaused;
+  }, [isPaused]);
 
   // 背景分頁自動暫停，節省手機電量
   useEffect(() => {
@@ -43,123 +53,97 @@ export const SimTab: React.FC<SimTabProps> = ({
     return () => document.removeEventListener('visibilitychange', onVis);
   }, []);
 
-  // 240x320 Canvas 互動預覽渲染迴圈（供無 WASM bundle 時即時預覽三鍵與畫面狀態）
+  // 若選擇的是「本機 AI 生成作品」，啟動 Pyodide 沙箱真正執行 main.py
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
+
+    // 切換作品時清空按鍵佇列與錯誤
+    keyCtrlRef.current.pressed.clear();
+    keyCtrlRef.current.longPressed.clear();
+    keyCtrlRef.current.down.clear();
+    setSimError('');
+
+    if (selectedProject) {
+      let activeHandle: { stop: () => void } | null = null;
+      let cancelled = false;
+
+      setSimStatus('準備啟動 Python 模擬引擎...');
+      void startPythonSimulation(
+        canvas,
+        selectedProject.mainPy,
+        keyCtrlRef.current,
+        (msg) => {
+          if (!cancelled) setSimStatus(msg);
+        },
+        (errMsg) => {
+          if (!cancelled) {
+            setSimError(errMsg);
+            setSimStatus('執行發生錯誤');
+          }
+        }
+      )
+        .then((handle) => {
+          if (cancelled) {
+            handle.stop();
+          } else {
+            activeHandle = handle;
+          }
+        })
+        .catch((err) => {
+          if (!cancelled) {
+            setSimError(err instanceof Error ? err.message : String(err));
+            setSimStatus('引擎載入失敗');
+          }
+        });
+
+      return () => {
+        cancelled = true;
+        activeHandle?.stop();
+      };
+    }
+
+    // 若選擇的是官方編譯完成的 C++ .bin 範本，於畫布顯示範本說明與 PassportSim 指引
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
+    setSimStatus('官方 C++ 編譯範本（無法於 Python 沙箱直接解譯）');
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(0, 0, 240, 320);
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillRect(0, 0, 240, 36);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 13px sans-serif';
+    ctx.fillText(selectedTemplate?.title || '官方範本', 12, 22);
+    ctx.fillStyle = '#cbd5e1';
+    ctx.font = '12px sans-serif';
+    ctx.fillText('此為官方 ESP-IDF 原生 .bin', 16, 80);
+    ctx.fillText('請從上方選單切換您用', 16, 115);
+    ctx.fillText('「✨ AI 製作」生成的作品', 16, 138);
+    ctx.fillText('即可在此即時試玩！', 16, 161);
+    ctx.fillStyle = '#fbbf24';
+    ctx.fillText('或點擊下方 PassportSim', 16, 210);
+    ctx.fillText('開啟完整 ESP32 板級模擬器。', 16, 232);
+  }, [selectedProject, selectedTemplate, restartNonce]);
 
-    let animId = 0;
-    let tick = 0;
-
-    const render = () => {
-      if (!isPaused) tick += 1;
-
-      // 背景
-      const grad = ctx.createLinearGradient(0, 0, 0, 320);
-      grad.addColorStop(0, '#0f172a');
-      grad.addColorStop(1, '#1e1b4b');
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, 0, 240, 320);
-
-      // 星空粒子動畫
-      ctx.fillStyle = 'rgba(255,255,255,0.65)';
-      for (let i = 0; i < 18; i++) {
-        const sx = ((i * 53 + tick * (i % 3 + 1)) % 240);
-        const sy = (i * 37) % 260;
-        ctx.fillRect(240 - sx, sy, 2, 2);
-      }
-
-      // 頂部狀態列
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.8)';
-      ctx.fillRect(0, 0, 240, 30);
-      ctx.fillStyle = '#38bdf8';
-      ctx.font = 'bold 12px sans-serif';
-      ctx.fillText(activeTitle.slice(0, 14), 10, 19);
-      ctx.fillStyle = '#86efac';
-      ctx.fillText(`分數 ${score}`, 175, 19);
-
-      // 主角動畫（非 emoji，純像素幾何角色）
-      const bob = isPaused ? 0 : Math.sin(tick * 0.12) * 4;
-      const py = cursorY + bob;
-      ctx.fillStyle = '#fbbf24';
-      ctx.fillRect(48, py, 28, 24);
-      ctx.fillStyle = '#f59e0b';
-      ctx.fillRect(48, py - 6, 8, 6);
-      ctx.fillRect(68, py - 6, 8, 6);
-      ctx.fillStyle = '#0f172a';
-      ctx.fillRect(54, py + 7, 4, 5);
-      ctx.fillRect(66, py + 7, 4, 5);
-
-      // 地面
-      ctx.fillStyle = '#334155';
-      ctx.fillRect(0, 270, 240, 50);
-      ctx.fillStyle = '#38bdf8';
-      ctx.fillRect(0, 270, 240, 3);
-
-      // 底部操作提示
-      ctx.fillStyle = '#cbd5e1';
-      ctx.font = '11px sans-serif';
-      ctx.fillText(lastEventText.slice(0, 24), 10, 294);
-      if (isPaused) {
-        ctx.fillStyle = 'rgba(2, 6, 23, 0.65)';
-        ctx.fillRect(0, 0, 240, 320);
-        ctx.fillStyle = '#f8fafc';
-        ctx.font = 'bold 18px sans-serif';
-        ctx.fillText('已暫停', 92, 162);
-      }
-
-      animId = requestAnimationFrame(render);
-    };
-
-    animId = requestAnimationFrame(render);
-    return () => cancelAnimationFrame(animId);
-  }, [activeTitle, cursorY, isPaused, lastEventText, score]);
-
-  const triggerKeyAction = (key: KeyName, isLong: boolean) => {
-    if (isLong) {
-      setLastEventText(`長按 ${key.toUpperCase()}（500ms）`);
-      if (key === 'confirm') {
-        setIsPaused((p) => !p);
-      } else {
-        setScore(0);
-        setCursorY(140);
-      }
-      return;
-    }
-
-    setLastEventText(`短按 ${key.toUpperCase()}`);
-    if (key === 'up') {
-      setCursorY((y) => Math.max(50, y - 18));
-    } else if (key === 'down') {
-      setCursorY((y) => Math.min(230, y + 18));
-    } else if (key === 'confirm') {
-      if (isPaused) {
-        setIsPaused(false);
-      } else {
-        setScore((s) => s + 10);
-      }
-    }
-  };
-
-  const handlePressStart = (key: KeyName) => {
+  const handlePressStart = (key: PassportKey) => {
     setPressedKey(key);
+    keyCtrlRef.current.down.add(key);
     longPressedRef.current = false;
     longPressTimerRef.current = window.setTimeout(() => {
       longPressedRef.current = true;
-      triggerKeyAction(key, true);
+      keyCtrlRef.current.longPressed.add(key);
     }, 500);
   };
 
-  const handlePressEnd = (key: KeyName) => {
+  const handlePressEnd = (key: PassportKey) => {
     setPressedKey(null);
+    keyCtrlRef.current.down.delete(key);
     if (longPressTimerRef.current) {
       clearTimeout(longPressTimerRef.current);
       longPressTimerRef.current = null;
     }
     if (!longPressedRef.current) {
-      triggerKeyAction(key, false);
+      keyCtrlRef.current.pressed.add(key);
     }
   };
 
@@ -179,19 +163,11 @@ export const SimTab: React.FC<SimTabProps> = ({
             value={selectedSimId}
             onChange={(e) => {
               onSelectSimId(e.target.value);
-              setScore(0);
               setIsPaused(false);
             }}
           >
-            <optgroup label="官方範本韌體">
-              {OFFICIAL_TEMPLATES.map((t) => (
-                <option key={t.id} value={t.id}>
-                  範本 {t.code}：{t.title}
-                </option>
-              ))}
-            </optgroup>
             {projects.length > 0 && (
-              <optgroup label="本機 AI 生成作品">
+              <optgroup label="本機 AI 生成作品（可即時執行試玩）">
                 {projects.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.title}
@@ -199,6 +175,13 @@ export const SimTab: React.FC<SimTabProps> = ({
                 ))}
               </optgroup>
             )}
+            <optgroup label="官方範本韌體 (.bin)">
+              {OFFICIAL_TEMPLATES.map((t) => (
+                <option key={t.id} value={t.id}>
+                  範本 {t.code}：{t.title}
+                </option>
+              ))}
+            </optgroup>
           </select>
           <button
             type="button"
@@ -211,17 +194,23 @@ export const SimTab: React.FC<SimTabProps> = ({
           <button
             type="button"
             className="btn btn-sm"
-            title="重開"
+            title="重開程式"
             onClick={() => {
-              setScore(0);
-              setCursorY(140);
               setIsPaused(false);
-              setLastEventText('已重設畫面');
+              setRestartNonce((n) => n + 1);
             }}
           >
             <RotateCcw size={16} />
           </button>
         </div>
+        <div className="muted-text" style={{ marginTop: 4 }}>
+          狀態：{simStatus}
+        </div>
+        {simError && (
+          <pre className="code-box" style={{ color: '#fca5a5', maxHeight: 110, marginTop: 4 }}>
+            {simError}
+          </pre>
+        )}
       </div>
 
       {/* AI Passport 螢幕 + 下方三鍵 */}
@@ -236,7 +225,7 @@ export const SimTab: React.FC<SimTabProps> = ({
             className={`hw-key ${pressedKey === 'up' ? 'pressed' : ''}`}
             onPointerDown={() => handlePressStart('up')}
             onPointerUp={() => handlePressEnd('up')}
-            onPointerCancel={() => setPressedKey(null)}
+            onPointerCancel={() => handlePressEnd('up')}
           >
             <span>▲</span>
             <span style={{ fontSize: 11, color: '#94a3b8' }}>上</span>
@@ -246,17 +235,17 @@ export const SimTab: React.FC<SimTabProps> = ({
             className={`hw-key ${pressedKey === 'confirm' ? 'pressed' : ''}`}
             onPointerDown={() => handlePressStart('confirm')}
             onPointerUp={() => handlePressEnd('confirm')}
-            onPointerCancel={() => setPressedKey(null)}
+            onPointerCancel={() => handlePressEnd('confirm')}
           >
             <span>●</span>
-            <span style={{ fontSize: 11, color: '#94a3b8' }}>確定 / 長按暫停</span>
+            <span style={{ fontSize: 11, color: '#94a3b8' }}>確定 / 長按</span>
           </button>
           <button
             type="button"
             className={`hw-key ${pressedKey === 'down' ? 'pressed' : ''}`}
             onPointerDown={() => handlePressStart('down')}
             onPointerUp={() => handlePressEnd('down')}
-            onPointerCancel={() => setPressedKey(null)}
+            onPointerCancel={() => handlePressEnd('down')}
           >
             <span>▼</span>
             <span style={{ fontSize: 11, color: '#94a3b8' }}>下</span>
@@ -283,7 +272,7 @@ export const SimTab: React.FC<SimTabProps> = ({
 
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
           <span className={`badge ${hasSharedArrayBuffer ? 'ok' : 'warn'}`}>
-            {hasSharedArrayBuffer ? 'COOP/COEP 隔離已啟用 (SharedArrayBuffer 就緒)' : '未啟用 Cross-Origin Isolation（已切換輕量預覽模式）'}
+            {hasSharedArrayBuffer ? 'COOP/COEP 隔離已啟用' : 'Python 沙箱模擬模式（非 ESP32 硬體指令級）'}
           </span>
         </div>
 

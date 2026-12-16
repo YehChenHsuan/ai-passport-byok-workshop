@@ -1,5 +1,6 @@
-// ESP32-C3 瀏覽器端刷機模組（整合 esptool-js，支援桌面 Web Serial 與環境偵測）
+// ESP32-C3 瀏覽器端刷機模組（支援桌面 Web Serial 與 Android Chrome WebUSB OTG 橋接）
 import { ESPLoader, Transport } from 'esptool-js';
+import { serial as webUsbSerialPolyfill } from 'web-serial-polyfill';
 
 export interface FlashDeviceEnv {
   isIos: boolean;
@@ -47,8 +48,8 @@ export function detectFlashEnvironment(): FlashDeviceEnv {
       isAndroid: true,
       hasWebSerial: false,
       hasWebUsb: true,
-      canFlash: false,
-      guideText: '此 Android Chrome 目前僅暴露 WebUSB、未啟用 Web Serial；若無法直接選取序列埠，請下載 .bin 使用支援 Web Serial 的橋接器或電腦 Chrome 燒錄。',
+      canFlash: true,
+      guideText: '已啟用 Android WebUSB OTG 橋接模式：請接上 OTG 線並保持螢幕亮起與供電，點擊下方按鈕選取 USB 裝置即可燒錄。',
     };
   }
 
@@ -58,7 +59,7 @@ export function detectFlashEnvironment(): FlashDeviceEnv {
     hasWebSerial: false,
     hasWebUsb: false,
     canFlash: false,
-    guideText: '目前瀏覽器不支援 Web Serial，請改用新版 Chrome 或 Edge。',
+    guideText: '目前瀏覽器不支援 Web Serial 或 WebUSB，請改用 Android Chrome 或桌面版 Chrome / Edge。',
   };
 }
 
@@ -69,7 +70,8 @@ export interface FlashCallbacks {
 }
 
 /**
- * 透過 Web Serial 連接實體 AI Passport (ESP32-C3)，驗證晶片型號與 Flash 容量後從 0x0 燒錄
+ * 透過 Web Serial（桌面）或 WebUSB Polyfill（Android Chrome OTG）連接實體 AI Passport (ESP32-C3)，
+ * 驗證晶片型號與 Flash 容量後從 0x0 燒錄
  */
 export async function flashMergedBinViaSerial(
   binBuffer: ArrayBuffer,
@@ -77,11 +79,18 @@ export async function flashMergedBinViaSerial(
 ): Promise<void> {
   type SerialPortLike = ConstructorParameters<typeof Transport>[0];
   const navSerial = (navigator as unknown as { serial?: { requestPort: () => Promise<SerialPortLike> } }).serial;
-  if (!navSerial) {
-    throw new Error('瀏覽器不支援 Web Serial API。');
+  const hasWebUsb = 'usb' in navigator;
+
+  let port: SerialPortLike;
+  if (navSerial) {
+    port = await navSerial.requestPort();
+  } else if (hasWebUsb) {
+    callbacks.onLog('使用 Android WebUSB OTG 橋接層選取裝置...');
+    port = (await webUsbSerialPolyfill.requestPort()) as unknown as SerialPortLike;
+  } else {
+    throw new Error('瀏覽器不支援 Web Serial 或 WebUSB API。');
   }
 
-  const port = await navSerial.requestPort();
   const transport = new Transport(port, true);
 
   const terminal = {
@@ -119,7 +128,6 @@ export async function flashMergedBinViaSerial(
 
     callbacks.onHardwareVerified({ chipName: chipDesc, flashSizeMB });
 
-    // 將 ArrayBuffer 轉為 esptool-js 所需的 binary string
     const bytes = new Uint8Array(binBuffer);
     let binaryStr = '';
     const chunk = 0x8000;
