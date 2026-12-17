@@ -1,3 +1,4 @@
+import { gearGame, poseNames, type FrogArt } from '../lib/gearWorkshop';
 import { examples, sketch } from '../lib/sketches';
 import { reef } from '../lib/reef';
 import { link, patch } from '../lib/workspace';
@@ -19,7 +20,11 @@ import {
   Trash2,
   Wand2,
 } from 'lucide-react';
-import { estimatePromptTokens, runCodingAgent, OutputError, consult } from '../lib/agent';
+import { estimatePromptTokens, runCodingAgent, OutputError, consult, generateFrogArt } from '../lib/agent';
+import { runToolCodingAgent, ToolUnsupportedError, type AgentToolStep } from '../lib/agentLoop';
+import type { FileDiffSummary } from '../lib/diff';
+import { AgentTimeline } from './AgentTimeline';
+import { WorkspaceDiffDrawer } from './WorkspaceDiffDrawer';
 import { compileSpriteAssets, compressImageForVision } from '../lib/assetPipeline';
 import { inspectEsp32MergedBin, packRoute1BMergedBin } from '../lib/esp32Binary';
 import { bakeFont16Atlas } from '../lib/fontBaker';
@@ -71,6 +76,9 @@ export const CreateTab: React.FC<CreateTabProps> = ({
   const [issues, setIssues] = useState<ValidationIssue[]>([]);
   const [history, setHistory] = useState<{ key: string; name: string }[]>([]);
   const [previewCodeId, setPreviewCodeId] = useState<string | null>(null);
+  const [agentMode, setAgentMode] = useState<'r8_agent' | 'r6_classic'>('r8_agent');
+  const [toolSteps, setToolSteps] = useState<AgentToolStep[]>([]);
+  const [lastDiff, setLastDiff] = useState<FileDiffSummary[]>([]);
 
   const abortRef = useRef<AbortController | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -123,6 +131,8 @@ export const CreateTab: React.FC<CreateTabProps> = ({
 
     setErrorText('');
     setIssues([]);
+    setToolSteps([]);
+    setLastDiff([]);
     if (prompt.includes(apiKey.trim()) && apiKey.trim()) {
       setErrorText('請勿在需求中包含 API Key');
       return;
@@ -151,6 +161,119 @@ export const CreateTab: React.FC<CreateTabProps> = ({
       const peer = { ...config, model: reviewer.trim() || config.model };
       let outline = '';
       setPlan('');
+
+      // R8 自主 Tool-Calling Agent 路徑（可讀檔、局部修改、WASM 實跑驗收、自動修錯）
+      if (agentMode === 'r8_agent') {
+        try {
+          setStatusText('R8 自主 Agent 啟動中（讀寫工作區 + WASM 自動驗收）…');
+          const r8Res = await runToolCodingAgent({
+            config,
+            apiKey,
+            prompt,
+            category,
+            memory,
+            initialFiles: editingProject?.files,
+            imageDataUrl: activeImage || undefined,
+            maxSteps: 12,
+            signal: controller.signal,
+            onStep: (step) => {
+              setToolSteps((prev) => {
+                const idx = prev.findIndex((x) => x.id === step.id);
+                if (idx >= 0) {
+                  const next = [...prev];
+                  next[idx] = step;
+                  return next;
+                }
+                return [...prev, step];
+              });
+              setStatusText(`R8 步驟 #${step.step}：${step.summary}`);
+            },
+            verifyWorkspace: async (wsFiles, meta) => {
+              const mainPy = link(wsFiles);
+              const valIssues = validateGeneratedApp(
+                { ...meta, files: wsFiles, mainPy },
+                editingProject ? undefined : prompt,
+              );
+              setIssues(valIssues);
+              const errs = valIssues.filter((i) => i.level === 'error');
+              if (errs.length) {
+                return { ok: false, report: '靜態規範錯誤：' + errs.map((i) => i.message).join('；') };
+              }
+              try {
+                const packedTry = await packRoute1BMergedBin(
+                  baseBin,
+                  mainPy,
+                  assets,
+                  bakeFont16Atlas(mainPy),
+                );
+                const check = await inspectEsp32MergedBin(packedTry.buffer);
+                if (!check.valid) {
+                  return { ok: false, report: 'ESP32 .bin 格式檢查失敗：' + check.errors.join('；') };
+                }
+                await verifyImage(packedTry.buffer, controller.signal);
+                return {
+                  ok: true,
+                  report: `映像大小 ${(packedTry.buffer.byteLength / 1024).toFixed(1)} KB，16 秒三鍵模擬與黑屏檢查通過。`,
+                  packed: packedTry,
+                };
+              } catch (verr) {
+                if (verr instanceof SimulationUnavailable) throw verr;
+                return {
+                  ok: false,
+                  report: verr instanceof Error ? verr.message : String(verr),
+                };
+              }
+            },
+          });
+
+          controller.signal.throwIfAborted();
+          setStatusText('正在儲存 R8 作品至本機 IndexedDB...');
+          const now = Date.now();
+          const r8Project: WorkshopProject = {
+            id: editingProject ? editingProject.id : `proj-${now}`,
+            title: r8Res.payload.title,
+            category: r8Res.payload.category,
+            memory: [...memory, prompt.trim()]
+              .filter((_, i) => i === 0 || i >= memory.length - 6)
+              .map((t) => t.slice(0, 1800)),
+            plan: r8Res.payload.notes || '',
+            prompt: prompt.trim(),
+            mainPy: r8Res.payload.mainPy,
+            files: r8Res.payload.files,
+            assets,
+            firmwareBin: r8Res.packed.buffer,
+            sha256: r8Res.packed.sha256,
+            sizeBytes: r8Res.packed.buffer.byteLength,
+            createdAt: editingProject ? editingProject.createdAt : now,
+            updatedAt: now,
+            tokenEstimate: {
+              promptTokens: r8Res.promptTokens,
+              completionTokens: r8Res.completionTokens,
+            },
+          };
+
+          await saveProject(r8Project);
+          try {
+            localStorage.removeItem('passport-draft');
+          } catch {}
+          setDraft(null);
+          setPreviewCodeId(null);
+          setLastDiff(r8Res.diff);
+          await onProjectsChanged();
+          setEditingProjectId(r8Project.id);
+          setStatusText(
+            `R8 完成！已生成「${r8Project.title}」（${(r8Project.sizeBytes / 1024).toFixed(1)} KB · 共 ${r8Res.steps.length} 步）`,
+          );
+          return;
+        } catch (r8Err) {
+          if (r8Err instanceof ToolUnsupportedError) {
+            setStatusText('此端點不支援 Tool Calling，自動切換至 R6 單輪模式…');
+          } else {
+            throw r8Err;
+          }
+        }
+      }
+
       if (advanced) {
         setStatusText('規劃場景、三鍵狀態與驗收條件…');
         const result = await consult(
@@ -195,7 +318,7 @@ export const CreateTab: React.FC<CreateTabProps> = ({
         let packed: Awaited<ReturnType<typeof packRoute1BMergedBin>>;
         try {
           if (res.payload.sprites.length > 32) throw Error('素材最多 32 個');
-          const issues = validateGeneratedApp(res.payload);
+          const issues = validateGeneratedApp(res.payload, editingProject ? undefined : prompt);
           setIssues(issues);
           const errors = issues.filter((i) => i.level === 'error');
           if (errors.length) throw Error(errors.map((i) => i.message).join('；'));
@@ -295,14 +418,38 @@ export const CreateTab: React.FC<CreateTabProps> = ({
     }
   };
 
-  async function openReef(index = -1) {
+  const [frogArt, setFrogArt] = useState<FrogArt | null>(null);
+
+  async function makeFrog() {
+    if (!apiKey.trim()) { onOpenSettings(); return; }
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setFrogArt(null);
+    setErrorText('');
+    setStatusText('生成四個青蛙姿勢…');
+    setIsGenerating(true);
+    try {
+      const art = await generateFrogArt(config, apiKey, controller.signal);
+      controller.signal.throwIfAborted();
+      setFrogArt(art);
+      setStatusText('請先確認四格角色，再組裝遊戲');
+    } catch (e) {
+      setStatusText('');
+      setErrorText(redactKey(String(e), apiKey));
+    } finally {
+      abortRef.current = null;
+      setIsGenerating(false);
+    }
+  }
+
+  async function openReef(index = -1, art?: FrogArt) {
     const controller = new AbortController();
     abortRef.current = controller;
     setIsGenerating(true);
     setErrorText('');
     setStatusText('驗證離線範例…');
     try {
-      const files = index < 0 ? { ...reef } : sketch(index),
+      const files = art ? gearGame(art) : index < 0 ? { ...reef } : sketch(index),
         mainPy = link(files);
       const { buffer } = await fetchBaseRuntimeBin();
       const packed = await packRoute1BMergedBin(buffer, mainPy, {}, bakeFont16Atlas(mainPy));
@@ -311,9 +458,9 @@ export const CreateTab: React.FC<CreateTabProps> = ({
       const now = Date.now();
       const project: WorkshopProject = {
         id: 'reef-' + now,
-        title: index < 0 ? '珊瑚灣尋寶' : examples[index][0],
+        title: art ? '雨滴修表所 R7' : index < 0 ? '珊瑚灣尋寶' : examples[index][0],
         category: 'game',
-        prompt: index < 0 ? '珊瑚灣尋寶，三回合選閃光寶箱。' : examples[index][1],
+        prompt: art ? '三段齒輪對位與四姿勢原創青蛙' : index < 0 ? '珊瑚灣尋寶，三回合選閃光寶箱。' : examples[index][1],
         files,
         mainPy,
         assets: {},
@@ -326,7 +473,7 @@ export const CreateTab: React.FC<CreateTabProps> = ({
       };
       await saveProject(project);
       await onProjectsChanged();
-      setStatusText('已建立離線範例，可模擬或迭代修改');
+      setStatusText(art ? '已組裝 R7，可試玩或下載韌體' : '已建立離線範例，可模擬或迭代修改');
     } catch (e) {
       setErrorText(String(e));
       setStatusText('');
@@ -472,6 +619,20 @@ export const CreateTab: React.FC<CreateTabProps> = ({
           <button type="button" className="btn btn-sm" disabled={isGenerating} onClick={() => openReef()}>
             建立珊瑚灣尋寶（離線範例）
           </button>
+          <details>
+            <summary>R7 雨滴修表所 · 先畫角色，再試玩</summary>
+            <button type="button" className="btn btn-sm" disabled={isGenerating} onClick={makeFrog}>生成四格青蛙</button>
+            {frogArt && <div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12 }}>
+                {frogArt.poses.map((rows, idx) => <figure key={poseNames[idx]} style={{ margin: 0 }}>
+                  <div role="img" aria-label={poseNames[idx]} style={{ display: 'grid', gridTemplateColumns: 'repeat(16,4px)', background: '#ffedd1' }}>
+                    {rows.join('').split('').map((c, i) => <span key={i} style={{ width: 4, height: 4, background: c === '.' ? 'transparent' : '#' + frogArt.palette[c].toString(16).padStart(6, '0') }} />)}
+                  </div><figcaption>{poseNames[idx]}</figcaption>
+                </figure>)}
+              </div>
+              <button type="button" className="btn btn-sm" disabled={isGenerating} onClick={() => openReef(-1, frogArt)}>使用這組角色並組裝遊戲</button>
+            </div>}
+          </details>
           <details style={{ width: '100%' }}>
             <summary>R5 離線作品庫 · 直接建立可修改的專案</summary>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', padding: '8px 0' }}>
@@ -683,6 +844,25 @@ export const CreateTab: React.FC<CreateTabProps> = ({
           </span>
         </div>
 
+        <div className="pill-group" style={{ marginBottom: 8 }}>
+          <button
+            type="button"
+            className={`pill-btn ${agentMode === 'r8_agent' ? 'active' : ''}`}
+            disabled={isGenerating}
+            onClick={() => setAgentMode('r8_agent')}
+          >
+            🤖 R8 自主 Agent（多輪讀改測修）
+          </button>
+          <button
+            type="button"
+            className={`pill-btn ${agentMode === 'r6_classic' ? 'active' : ''}`}
+            disabled={isGenerating}
+            onClick={() => setAgentMode('r6_classic')}
+          >
+            ⚡ R6 快速單輪
+          </button>
+        </div>
+
         <div style={{ display: 'flex', gap: 8 }}>
           <button
             type="button"
@@ -721,6 +901,8 @@ export const CreateTab: React.FC<CreateTabProps> = ({
             ))}
           </div>
         )}
+        <AgentTimeline steps={toolSteps} isRunning={isGenerating} />
+        <WorkspaceDiffDrawer diffs={lastDiff} />
       </div>
 
       {/* 已生成作品清單 */}

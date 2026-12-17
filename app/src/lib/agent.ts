@@ -1,4 +1,5 @@
-import { galleryBrief } from './gallery';
+import { frogBrief, parseFrogArt } from './gearWorkshop';
+import { attachLocalArt, galleryBrief, suggestedGalleryArt } from './gallery';
 import { styleBrief } from './studio';
 import { editSources, type Edit } from './workspace';
 import {
@@ -15,7 +16,7 @@ import {
 import { redactKey } from './keyVault';
 import type { AppCategory, ByokConfig, GeneratedAppPayload } from './types';
 
-const SYSTEM_PROMPT = `你是資深嵌入式與遊戲開發工程師，專精於 FoloToy AI Passport（ESP32-C3、8MB Flash、無 PSRAM、240x320 ST7789P3 直向螢幕、Up/Down/Confirm 三鍵，支援短按與 500ms 長按）。
+export const SYSTEM_PROMPT = `你是資深嵌入式與遊戲開發工程師，專精於 FoloToy AI Passport（ESP32-C3、8MB Flash、無 PSRAM、240x320 ST7789P3 直向螢幕、Up/Down/Confirm 三鍵，支援短按與 500ms 長按）。
 請根據使用者需求，為 R4（裝置 MicroPython 1.25 精簡版、WASM PocketPy 快速預覽、AIPB）設計高品質、高視覺水準的完整應用。
 
 標準 passport_sdk 唯一 API（嚴禁臆造其他方法名稱）：
@@ -117,6 +118,7 @@ function extractJsonFromText(raw: string, prev?: Sources, request = ''): Generat
   if (edits && parsed.files) throw Error('不可同時傳回 edits 與 files');
   const next = edits ? editSources(prev, edits) : patch(prev, normalizeModules(parsed.files ?? {}));
   const files = scoreGuard(homeShortcut(normalizeModules(next) as Sources, request));
+  files['ui.py'] = attachLocalArt(files['ui.py'], prev?.['ui.py']);
   return {
     title: (typeof parsed.title === 'string' && parsed.title.trim()) || '未命名 AI Passport 應用',
     category: parsed.category === 'learning' || parsed.category === 'tool' ? parsed.category : 'game',
@@ -128,7 +130,7 @@ function extractJsonFromText(raw: string, prev?: Sources, request = ''): Generat
   };
 }
 
-function buildChatCompletionsUrl(baseUrl: string): string {
+export function buildChatCompletionsUrl(baseUrl: string): string {
   const clean = baseUrl.trim().replace(/\/+$/, '');
   const target = new URL(clean);
   if (target.protocol !== 'https:' || target.username || target.password || target.search || target.hash)
@@ -177,7 +179,7 @@ export async function testApiConnection(
  * 即便使用者只輸入極簡主題（例如「敲木魚」、「太空貓」），也在送交模型前自動補全
  * 240x320 黃金三段式排版、多層景深色盤、像素精靈與微互動音效規格。
  */
-function buildStructuredDesignBrief(userPrompt: string, category: AppCategory): string {
+export function buildStructuredDesignBrief(userPrompt: string, category: AppCategory): string {
   const categoryName = category === 'game' ? '遊戲' : category === 'learning' ? '學習' : '工具';
   return `應用類型：${categoryName}
 使用者原始主題／需求：
@@ -199,6 +201,10 @@ export async function runCodingAgent(opts: AgentRunOptions): Promise<AgentRunRes
   const userTextParts = [
     buildStructuredDesignBrief(prompt, category),
     galleryBrief(),
+    !opts.files && !existingCode && suggestedGalleryArt(prompt)
+      ? '此需求有適合的插圖。ui.py 必須在首頁與主要操作畫面呼叫 gallery_art("' + suggestedGalleryArt(prompt) +
+        '",54,64)，畫後保留插圖矩形 54,64 至 185,207。標題、選單和操作提示不得蓋住插畫。只畫一組當前按鍵提示。'
+      : '', 
     styleBrief(prompt.split('以下為測試診斷')[0]),
   ];
   if (opts.memory?.length) userTextParts.push('歷次需求，最新指示優先：' + JSON.stringify(opts.memory));
@@ -352,4 +358,18 @@ export async function consult(
     input: json.usage?.prompt_tokens ?? Math.ceil(input.length / 2),
     output: json.usage?.completion_tokens ?? Math.ceil(text.length / 2),
   };
+}
+
+export async function generateFrogArt(config: ByokConfig, key: string, signal: AbortSignal) {
+  const res = await fetch(buildChatCompletionsUrl(config.baseUrl), {
+    method: 'POST', credentials: 'omit', redirect: 'error', signal,
+    headers: { Authorization: 'Bearer ' + key.trim(), 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: config.model, temperature: 0.55, max_tokens: 4096,
+      messages: [{ role: 'user', content: frogBrief }] }),
+  });
+  if (!res.ok) throw Error('角色生成失敗 HTTP ' + res.status);
+  const data = await res.json();
+  const content = data.choices?.[0]?.message?.content;
+  if (typeof content !== 'string' || content.includes(key.trim())) throw Error('角色回覆無效');
+  return parseFrogArt(content);
 }

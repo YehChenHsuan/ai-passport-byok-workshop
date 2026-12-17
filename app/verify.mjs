@@ -8,9 +8,13 @@ export * from './src/lib/esp32Binary.ts'
 export * from './src/lib/webUsbSerial.ts'
 export * from './src/lib/timing.ts'
 export * from './src/lib/studio.ts'
+export * from './src/lib/gearWorkshop.ts'
 export * from './src/lib/gallery.ts'
+export * from './src/lib/validator.ts'
 export * from './src/lib/visualDirection.ts'
-export * from './src/lib/workspace.ts'`,
+export * from './src/lib/workspace.ts'
+export * from './src/lib/diff.ts'
+export * from './src/lib/agentLoop.ts'`,
     resolveDir: process.cwd(),
   },
   bundle: true,
@@ -127,3 +131,98 @@ assert.ok(api.styleBrief('做一個照顧寵物的遊戲').includes('黏土庭�
 assert.ok(api.styleBrief('用浮世繪做番茄鐘').includes('【浮世木版】'));
 assert.ok(!api.styleBrief('用浮世繪做番茄鐘').includes('瑞士極簡海報'));
 console.log('automatic art direction and explicit style precedence passed');
+
+assert.equal(api.suggestedGalleryArt('做卡皮巴拉呼吸工具'), 'clay');
+assert.equal(api.suggestedGalleryArt('不要插圖的卡皮巴拉工具'), undefined);
+assert.equal(api.suggestedGalleryArt('做番茄鐘'), undefined);
+const plainApp = { title:'卡皮巴拉', category:'tool', mainPy:api.link(api.seed), files:api.seed, sprites:[] };
+assert.ok(api.validateGeneratedApp(plainApp, '卡皮巴拉呼吸').some(issue=>issue.level==='error' && issue.message.includes('gallery_art')));
+assert.ok(!api.validateGeneratedApp(plainApp, '卡皮巴拉純文字呼吸').some(issue=>issue.message.includes('gallery_art')));
+
+const localPixels = Array(48).fill('0'.repeat(44));
+const customEntry = ['local_sample','測試素材',{'0':0x336699},localPixels];
+globalThis.localStorage = {getItem:()=>JSON.stringify([customEntry])};
+assert.equal(api.suggestedGalleryArt('使用 local_sample 製作卡皮巴拉'), 'local_sample');
+const customUi=api.attachLocalArt('def draw():\n    gallery_art("local_sample",54,64)');
+delete globalThis.localStorage;
+assert.ok(api.galleryCode(customUi).includes('local_sample'));
+assert.equal(api.attachLocalArt(customUi,customUi),customUi);
+assert.equal(api.hasGalleryArt('# gallery_art("local_sample",54,64)'),false);
+assert.equal(api.hasGalleryArt('gallery_art("forest",54,64)','clay'),false);
+console.log('custom artwork survives project export and source replay');
+
+const artRows=Array.from({length:4},(_,i)=>Array.from({length:16},(_,n)=>n===i?'.abccbbbcba...':'..aaabbbcccaaa..'));
+const workshopArt=api.parseFrogArt(JSON.stringify({palette:{a:0x123456,b:0x234567,c:0x445566,d:0xffffff},poses:artRows}));
+assert.ok(workshopArt.poses.every(rows=>rows.every(row=>row.length===16)));
+assert.throws(()=>api.parseFrogArt(JSON.stringify({...workshopArt,poses:Array(4).fill(workshopArt.poses[0])})));
+assert.ok(api.link(api.gearGame(workshopArt)).includes('screen.sprite_map'));
+console.log('R7 pose normalization, distinctness and linking passed');
+
+// R8 tests: diff engine, smart edit repair, loop guardrails, and multi-turn tool-calling agent loop
+const lineDiff = api.computeLineDiff('a\nb\nc', 'a\nb2\nc\nd');
+assert.equal(lineDiff.filter((l) => l.type === 'add').length, 2);
+assert.equal(lineDiff.filter((l) => l.type === 'del').length, 1);
+const wsDiff = api.computeWorkspaceDiff(api.seed, { ...api.seed, 'state.py': api.seed['state.py'].replace('score = 0', 'score = 99') });
+assert.equal(wsDiff.length, 1);
+assert.equal(wsDiff[0].file, 'state.py');
+
+const exactEdit = api.applySmartEdit('x = 1\ny = 2\n', 'x = 1', 'x = 10');
+assert.equal(exactEdit.ok, true);
+assert.equal(exactEdit.repaired, false);
+const repairedEdit = api.applySmartEdit('x = 1  \r\ny = 2\r\n', 'x = 1\ny = 2', 'x = 2\ny = 3');
+assert.equal(repairedEdit.ok, true);
+assert.equal(repairedEdit.repaired, true);
+const ambiguousEdit = api.applySmartEdit('a = 1\na = 1\n', 'a = 1', 'a = 2');
+assert.equal(ambiguousEdit.ok, false);
+
+const guard = new api.ToolLoopGuardrail();
+assert.equal(guard.checkBefore('edit_file', 'sig1').action, 'allow');
+guard.recordResult('edit_file', 'sig1', false);
+guard.recordResult('edit_file', 'sig1', false);
+assert.equal(guard.checkBefore('edit_file', 'sig1').action, 'warn');
+guard.recordResult('edit_file', 'sig1', false);
+assert.equal(guard.checkBefore('edit_file', 'sig1').action, 'block');
+for (let i = 0; i < 4; i++) guard.recordResult('read_file', 'r' + i, true);
+assert.equal(guard.checkBefore('read_file', 'r4').action, 'warn');
+
+const origFetch = globalThis.fetch;
+let mockTurn = 0;
+let verifyCalls = 0;
+const mockResponses = [
+  { tool_calls: [{ id: 'c1', function: { name: 'read_file', arguments: JSON.stringify({ file: 'state.py' }) } }] },
+  { tool_calls: [{ id: 'c2', function: { name: 'edit_file', arguments: JSON.stringify({ file: 'state.py', before: 'score = 0', after: 'score = 1' }) } }] },
+  { tool_calls: [{ id: 'c3', function: { name: 'run_verify', arguments: JSON.stringify({ title: 'R8 測試', summary: '測試按鈕' }) } }] },
+  { tool_calls: [{ id: 'c4', function: { name: 'edit_file', arguments: JSON.stringify({ file: 'state.py', before: 'score = 1', after: 'score = 2' }) } }] },
+  { tool_calls: [{ id: 'c5', function: { name: 'run_verify', arguments: JSON.stringify({ title: 'R8 測試', summary: '測試按鈕' }) } }] },
+  { tool_calls: [{ id: 'c6', function: { name: 'finish_task', arguments: JSON.stringify({ title: 'R8 測試', category: 'game', summary: '測試按鈕', notes: 'OK' }) } }] },
+];
+globalThis.fetch = async () => {
+  const choiceMsg = mockResponses[mockTurn++] ?? mockResponses[mockResponses.length - 1];
+  return new Response(JSON.stringify({ choices: [{ message: choiceMsg }], usage: { prompt_tokens: 10, completion_tokens: 5 } }), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  });
+};
+try {
+  const seedSnapshot = api.seed['state.py'];
+  const r8Out = await api.runToolCodingAgent({
+    config: { provider: 'deepseek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat', rememberKey: false },
+    apiKey: 'sk-test-123456',
+    prompt: '測試 R8 閉環',
+    category: 'game',
+    verifyWorkspace: async (files) => {
+      verifyCalls++;
+      if (verifyCalls === 1) return { ok: false, report: 'NameError: simulated error' };
+      const p = await api.packRoute1BMergedBin(base, api.link(files), {});
+      return { ok: true, report: 'PASS', packed: p };
+    },
+  });
+  assert.equal(verifyCalls, 2);
+  assert.ok(r8Out.steps.length >= 6);
+  assert.equal(r8Out.diff[0].file, 'state.py');
+  assert.match(r8Out.payload.files['state.py'], /score = 2/);
+  assert.equal(api.seed['state.py'], seedSnapshot); // CoW isolation
+  console.log('R8 diff, smart edit, guardrails, and multi-turn tool-calling agent tests passed');
+} finally {
+  globalThis.fetch = origFetch;
+}
