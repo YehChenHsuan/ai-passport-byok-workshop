@@ -61,7 +61,7 @@ export async function importProjectZip(file: File): Promise<WorkshopProject> {
   const pyFile = zip.file('main.py');
 
   if (!manifestFile || !binFile) {
-    throw new Error('無效的專案 ZIP：缺少 project.json 或 firmware.bin。');
+    throw Error('無效的專案 ZIP：缺少 project.json 或 firmware.bin。');
   }
 
   const manifest = JSON.parse(await manifestFile.async('string')) as Partial<ExportManifest>;
@@ -72,16 +72,14 @@ export async function importProjectZip(file: File): Promise<WorkshopProject> {
   const modules = await zip.file('modules.json')?.async('string');
   const files = modules ? patch(undefined, JSON.parse(modules)) : undefined;
   if (files && readBundle(firmwareBin).code !== mainPy) throw Error('ZIP 韌體與程式碼不一致');
-  if (files && link(files) !== mainPy) throw Error('模組與主程式不一致');
-
+  if (files && link(files) !== mainPy && link(files, true) !== mainPy) throw Error('模組與主程式不一致');
   const assets: Record<string, Uint8Array> = {};
-  const assetsFolder = zip.folder('assets');
-  if (assetsFolder) {
-    const entries = Object.values(assetsFolder.files).filter((f) => !f.dir);
-    for (const entry of entries) {
-      const shortName = entry.name.replace(/^assets\//, '');
-      assets[shortName] = await entry.async('uint8array');
-    }
+  const assetEntries: [string, JSZip.JSZipObject][] = [];
+  zip.folder('assets')?.forEach((relativeName, entry) => {
+    if (!entry.dir) assetEntries.push([relativeName, entry]);
+  });
+  for (const [name, entry] of assetEntries) {
+    assets[name] = await entry.async('uint8array');
   }
 
   const now = Date.now();

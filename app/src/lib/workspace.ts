@@ -45,7 +45,40 @@ def poll_key():
 main()`,
 };
 export type Sources = typeof seed;
-export const base = `import time
+const legacyTextPlacement = `    for box in _text_boxes:
+        if x < box[2] and x+w > box[0] and y < box[3] and y+h > box[1]:
+            y = box[1]-h-8 if box[3]+h+4 > 304 else box[3]+4
+    if len(_text_boxes) >= 32:
+        _text_boxes.clear()
+    _text_boxes.append((x,y,x+w,y+h))
+`;
+const textPlacement = `    if (x,y,x+w,y+h,text,color) in _text_boxes:
+        return
+    origin = y
+    for _attempt in range(len(_text_boxes)+1):
+        moved = False
+        for box in _text_boxes:
+            if x < box[2] and x+w > box[0] and y < box[3] and y+h > box[1]:
+                y = box[3]+4
+                moved = True
+        if not moved:
+            break
+    if y+h > 320 and y != origin:
+        y = origin
+        for _attempt in range(len(_text_boxes)+1):
+            moved = False
+            for box in _text_boxes:
+                if x < box[2] and x+w > box[0] and y < box[3] and y+h > box[1]:
+                    y = box[1]-h-4
+                    moved = True
+            if not moved:
+                break
+    if y < 0:
+        y = origin
+    if len(_text_boxes) < 64:
+        _text_boxes.append((x,y,x+w,y+h,text,color))
+`;
+const legacyBase = `import time
 from passport_sdk import screen, keys, nvs, audio
 _text_boxes = []
 def safe_text(x, y, value, color, scale=1):
@@ -62,13 +95,7 @@ def safe_text(x, y, value, color, scale=1):
     margin = 16 if y < 24 or y > 274 else 6
     x = max(margin, min(int(x), 240-margin-w)) if w <= 240-margin*2 else max(0,(240-w)//2)
     y = max(0, min(int(y), 320-h))
-    for box in _text_boxes:
-        if x < box[2] and x+w > box[0] and y < box[3] and y+h > box[1]:
-            y = box[1]-h-8 if box[3]+h+4 > 304 else box[3]+4
-    if len(_text_boxes) >= 32:
-        _text_boxes.clear()
-    _text_boxes.append((x,y,x+w,y+h))
-    screen.text(x,y,text,color,scale)
+${legacyTextPlacement}    screen.text(x,y,text,color,scale)
 def present():
     screen.flush()
     _text_boxes.clear()
@@ -92,6 +119,8 @@ def menu(items, index, top):
         if y >= 0 and y <= 296:
             screen.fill_rect(4, y, 232, 24, 0xffd060 if i == index else 0x102540)
             label(10, y+4, items[i], 0 if i == index else 0xffff)`;
+export const base = legacyBase.replace(legacyTextPlacement, textPlacement);
+
 export function patch(prev: Sources | undefined, changes: Partial<Sources>) {
   const next = { ...(prev ?? seed) };
   const names = Object.keys(changes) as (keyof Sources)[];
@@ -209,9 +238,9 @@ export function scoreGuard(files: Sources) {
     );
   return { ...files, 'state.py': state.slice(0, start) + body + (end < 0 ? '' : state.slice(end)) };
 }
-export function link(files: Sources) {
+export function link(files: Sources, legacyLayout = false) {
   return [
-    base,
+    legacyLayout ? legacyBase : base,
     galleryCode(Object.values(files).join('\n')),
     ...artFor(Object.values(files).join('\n')),
     ...(Object.keys(seed) as (keyof Sources)[]).map((name) => '# ' + name + '\n' + files[name]),

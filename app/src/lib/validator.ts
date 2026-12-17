@@ -1,3 +1,4 @@
+import { hasGalleryArt, suggestedGalleryArt } from './gallery';
 // 靜態驗證模組：在打包前檢查 AI 產出的 MicroPython 程式碼是否符合安全與硬體規範
 import type { GeneratedAppPayload, ValidationIssue } from './types';
 
@@ -19,13 +20,19 @@ const FORBIDDEN_PATTERNS: Array<{ pattern: RegExp; reason: string }> = [
   },
 ];
 
-export function validateGeneratedApp(payload: GeneratedAppPayload): ValidationIssue[] {
+export function validateGeneratedApp(payload: GeneratedAppPayload, newRequest = ''): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
   const code = payload.mainPy?.trim() ?? '';
 
   if (!code) {
     issues.push({ level: 'error', message: 'main.py 內容為空，無法打包。' });
     return issues;
+  }
+
+  const art = suggestedGalleryArt(newRequest);
+  if (art && payload.files && !hasGalleryArt(payload.files['ui.py'], art)) {
+    issues.push({ level: 'error', message: '本作品需顯示插圖。請在 ui.py 的首頁與操作畫面實際呼叫 gallery_art("' + art +
+      '",54,64)，在畫面上方或下方配置文字，每個狀態只顯示一組按鍵提示。' });
   }
 
   // 1. 安全黑名單檢查
