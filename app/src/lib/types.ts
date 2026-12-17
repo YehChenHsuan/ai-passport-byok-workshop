@@ -2,7 +2,7 @@
 
 export type AppCategory = 'game' | 'learning' | 'tool';
 
-export type ProviderId = 'deepseek' | 'openai' | 'gemini' | 'custom';
+export type ProviderId = 'deepseek' | 'openai' | 'gemini' | 'openrouter' | 'custom';
 
 export interface ProviderPreset {
   id: ProviderId;
@@ -36,6 +36,7 @@ export interface GeneratedAppPayload {
   title: string;
   category: AppCategory;
   summary: string;
+  files?: import('./workspace').Sources;
   mainPy: string;
   sprites: SpriteAssetSpec[];
   notes?: string;
@@ -74,10 +75,13 @@ export interface BinaryInspectionResult {
 }
 
 export interface WorkshopProject {
+  memory?: string[];
+  plan?: string;
   id: string;
   title: string;
   category: AppCategory;
   prompt: string;
+  files?: import('./workspace').Sources;
   mainPy: string;
   /** 轉檔後的二進位資產（鍵名為檔名） */
   assets: Record<string, Uint8Array>;

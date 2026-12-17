@@ -35,6 +35,14 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     note: '支援多模態圖片解析（Vision）與快速程式碼生成。',
   },
   {
+    id: 'openrouter',
+    label: 'OpenRouter',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    defaultModel: 'openai/gpt-4o-mini',
+    supportsVision: true,
+    note: '請確認所選模型支援圖片與瀏覽器直連。',
+  },
+  {
     id: 'custom',
     label: '自訂 OpenAI 相容端點',
     baseUrl: '',

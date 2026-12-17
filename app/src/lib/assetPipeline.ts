@@ -52,7 +52,19 @@ export function rgbaToRgb565Bytes(rgba: Uint8ClampedArray, width: number, height
  */
 export async function compileSpriteAssets(sprites: SpriteAssetSpec[]): Promise<Record<string, Uint8Array>> {
   const result: Record<string, Uint8Array> = {};
+  let pixels = 0;
   for (const spr of sprites) {
+    if (
+      !Number.isInteger(spr.width) ||
+      !Number.isInteger(spr.height) ||
+      spr.width < 1 ||
+      spr.height < 1 ||
+      spr.width > 240 ||
+      spr.height > 320
+    )
+      throw Error('素材尺寸超出範圍');
+    if ((pixels += spr.width * spr.height) > 320000) throw Error('素材像素預算超出');
+    if (pixels > 16384) await new Promise((r) => setTimeout(r, 0));
     const w = Math.max(1, Math.min(240, spr.width || 32));
     const h = Math.max(1, Math.min(320, spr.height || 32));
     const canvas = document.createElement('canvas');

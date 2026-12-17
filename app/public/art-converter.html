@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-Hant"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI Passport 素材轉換</title>
+<style>body{max-width:650px;margin:36px auto;padding:16px;background:#101926;color:#f0f4fa;font:17px system-ui}canvas{width:132px;height:144px;image-rendering:pixelated}button,input{font:inherit;margin:12px 0}button{padding:8px 14px}p{line-height:1.6}</style>
+<h1>AI Passport 素材轉換</h1>
+<p>選擇已裁好的 PNG、JPEG 或 WebP。轉成 44 × 48、最多 20 色，可下載精靈 JSON。圖片在本機處理。輸出請在 BYOK 需求中附上，要求用 sprite_map 繪製。</p>
+<input type="file" accept="image/png,image/jpeg,image/webp"><br>
+<canvas width="44" height="48" aria-label="掌機素材預覽"></canvas>
+<p id="status" role="status"></p><button disabled>下載精靈 JSON</button>
+<script type="module">
+const canvas=document.querySelector('canvas');
+const ctx=canvas.getContext('2d',{willReadFrequently:true});
+const status=document.querySelector('#status');
+const button=document.querySelector('button');
+const symbols='0123456789ABCDEFGHIJ';
+let output, revision=0;
+document.querySelector('input').onchange=async event=>{
+  const current=++revision;
+  const file=event.target.files[0];
+  button.disabled=true;
+  if(!file)return;
+  try{
+    if(file.size>12*1024*1024)throw Error('請選擇小於 12 MB 的圖檔');
+    const image=await createImageBitmap(file,{resizeWidth:44,resizeHeight:48,resizeQuality:'high'});
+    if(current!==revision){image.close();return;}
+    ctx.clearRect(0,0,44,48);
+    ctx.drawImage(image,0,0);
+    image.close();
+    const frame=ctx.getImageData(0,0,44,48);
+    const pixels=frame.data;
+    const counts=new Map();
+    const bins=[];
+    for(let i=0;i<pixels.length;i+=4){
+      const key=pixels[i+3]<64?-1:((pixels[i]>>4)<<8)|((pixels[i+1]>>4)<<4)|(pixels[i+2]>>4);
+      bins.push(key);
+      if(key>=0)counts.set(key,(counts.get(key)||0)+1);
+    }
+    const colors=[...counts].sort((a,b)=>b[1]-a[1]).slice(0,20).map(([key])=>[(key>>8)*17,((key>>4)&15)*17,(key&15)*17]);
+    const palette=Object.fromEntries(colors.map((rgb,i)=>[symbols[i],'#'+rgb.map(n=>n.toString(16).padStart(2,'0')).join('')]));
+    const pixelRows=[];
+    for(let y=0;y<48;y++){
+      let row='';
+      for(let x=0;x<44;x++){
+        const pos=y*44+x, offset=pos*4;
+        if(bins[pos]<0){row+='.';pixels[offset+3]=0;continue;}
+        let choice=0,min=Infinity;
+        colors.forEach((rgb,i)=>{
+          const error=rgb.reduce((sum,n,k)=>sum+(n-pixels[offset+k])**2,0);
+          if(error<min){min=error;choice=i;}
+        });
+        row+=symbols[choice];
+        pixels.set([...colors[choice],255],offset);
+      }
+      pixelRows.push(row);
+    }
+    ctx.putImageData(frame,0,0);
+    output={name:'imported.spr',width:44,height:48,palette,pixelRows};
+    status.textContent=colors.length+' 色 · '+new Blob([JSON.stringify(output)]).size+' bytes';
+    button.disabled=false;
+  }catch(error){if(current===revision)status.textContent=error.message;}
+};
+button.onclick=()=>{
+  const href=URL.createObjectURL(new Blob([JSON.stringify(output)],{type:'application/json'}));
+  const link=document.createElement('a');
+  link.href=href;link.download='passport-sprite.json';link.click();
+  setTimeout(()=>URL.revokeObjectURL(href),1000);
+};
+</script>

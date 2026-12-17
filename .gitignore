@@ -3,3 +3,11 @@ app/dist/
 *.log
 .env
 .env.*
+
+_ref/
+wasm/
+Passport-*/
+Passport-*.zip
+R3-live*/
+R3-live*.zip
+app/tsconfig.tsbuildinfo

@@ -32,8 +32,8 @@ export default defineConfig({
         lang: 'zh-Hant-TW',
       },
       workbox: {
-        maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
-        globPatterns: ['**/*.{js,css,html,ico,png,svg,bin,wasm}'],
+        maximumFileSizeToCacheInBytes: 16 * 1024 * 1024,
+        globPatterns: ['**/*.{js,css,html,ico,png,svg,bin,wasm,mjs,zip,json}'],
       },
     }),
   ],

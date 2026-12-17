@@ -48,7 +48,7 @@ export const App: React.FC = () => {
       <header className="top-bar">
         <div className="brand-title">
           <Cpu size={20} color="#38bdf8" />
-          <span>AI Passport 工坊</span>
+          <span>AI Passport 工坊 R6</span>
           <span className={`badge ${isOnline ? 'ok' : 'warn'}`}>
             {isOnline ? 'BYOK 本機' : '離線可玩'}
           </span>

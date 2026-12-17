@@ -1,0 +1,43 @@
+<!doctype html><html lang=zh-Hant><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Passport 更新</title>
+<style>body{background:#102033;color:white;font:17px/1.6 system-ui;margin:9vw auto;padding:20px;max-width:430px}strong{color:#79f6d3}button,input,progress{box-sizing:border-box;width:100%;padding:12px 0;font:inherit}button{background:#79f6d3;border:0;border-radius:12px;color:#102033;font-weight:bold}progress{accent-color:#79f6d3}small{display:block;color:#bccbd9}</style>
+<strong id=device>連線中</strong><h1>更新作品</h1>請核對螢幕上的裝置名稱，選取工坊下載的 .aipu。<input type=file id=file>
+<a style="color:#79f6d3" href="/health" download>下載上次完成試跑的診斷（若有）</a><button disabled id=send>開始更新</button><progress max=1 value=0 id=bar></progress><div role=status id=msg></div>
+<small>請保持此頁開啟，更新中請勿關機。若無法選檔，請保持連接熱點，在 Safari 或 Chrome 開啟 http://192.168.4.1 。中斷後重新選取同一檔案即可續傳。</small>
+<script>
+const $=id=>document.getElementById(id),message=t=>$('msg').textContent=t
+let id=''
+async function check(){
+ const r=await fetch('/status',{cache:'no-store'}),s=await r.json()
+ if(id&&id!==s.device)throw Error('裝置已變更，請重新整理並核對名稱')
+ id=s.device;$('device').textContent=id+' · 電量 '+s.battery+'%'
+ return s
+}
+check().then(()=>$('send').disabled=false).catch(()=>message('請確認熱點後重新整理'))
+$('send').onclick=async()=>{
+ const f=$('file').files[0]
+ if(!f||f.size<40||f.size>2097184)return message('請選擇有效的 .aipu')
+ $('send').disabled=true
+ try{
+ const start=Date.now(),s=await check(),h=new Uint8Array(await f.slice(0,40).arrayBuffer())
+ if(String.fromCharCode(...h.slice(32,38))!=='AIPB\x01\x00')throw Error('請選取 .aipu 作品更新包')
+ const hash=Array.from(h.slice(0,32),x=>x.toString(16).padStart(2,'0')).join('')
+ const size=f.size-32,v=new DataView(h.buffer)
+ let offset=s.hash===hash?s.offset:0
+ if(offset>=size||offset%65536)offset=0
+ while(offset<size){
+ const end=Math.min(size,offset+65536)
+ v.setUint32(32,size,true);v.setUint32(36,offset,true)
+ const remaining=offset?Math.ceil((Date.now()-start)*(size-offset)/offset/1000):0
+ message('已寫入 '+Math.floor(offset*100/size)+'%'+(end===size?' · 即將校驗':remaining?' · 約剩 '+remaining+' 秒':''))
+ const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),45000)
+ try{
+ const r=await fetch('/install',{method:'POST',headers:{'X-Passport':id},body:new Blob([h,f.slice(32+offset,32+end)]),signal:abort.signal})
+ if(r.status===403)throw Error('電量不足或讀取失敗')
+ if(!r.ok||await r.text()!==(end===size?'ok':'next'))throw Error('寫入或校驗失敗')
+ }finally{clearTimeout(timer)}
+ offset=end;$('bar').value=offset/size
+ }
+ message('已校驗，耗時 '+((Date.now()-start)/1000).toFixed(1)+' 秒。重新開機試跑中，請查看裝置。')
+ }catch(e){message(e.message+'。確認連線後可重試。');$('send').disabled=false}
+}
+</script></html>

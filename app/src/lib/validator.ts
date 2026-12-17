@@ -7,10 +7,16 @@ const SIMPLIFIED_CHAR_PATTERN = /[体游戏点击开始暂停设置图鉴记录�
 const SIMPLIFIED_HINTS = /[体点击开暂设图鉴记录时完数级声颜画质确返]/;
 
 const FORBIDDEN_PATTERNS: Array<{ pattern: RegExp; reason: string }> = [
-  { pattern: /\b(eval|exec|__import__)\s*\(/, reason: '禁止使用 eval / exec / __import__ 動態執行任意程式碼。' },
+  {
+    pattern: /\b(eval|exec|__import__)\s*\(/,
+    reason: '禁止使用 eval / exec / __import__ 動態執行任意程式碼。',
+  },
   { pattern: /\bos\.system\s*\(/, reason: '禁止呼叫 os.system。' },
   { pattern: /\bmachine\.mem\d+/, reason: '禁止直接讀寫裸記憶體位址（machine.mem*）。' },
-  { pattern: /\bwhile\s+True\s*:[\s\S]{0,120}\bnvs\.save\b/, reason: '偵測到疑似在主迴圈無節制寫入 NVS，可能損耗 Flash 壽命。' },
+  {
+    pattern: /\bwhile\s+True\s*:[\s\S]{0,120}\bnvs\.save\b/,
+    reason: '偵測到疑似在主迴圈無節制寫入 NVS，可能損耗 Flash 壽命。',
+  },
 ];
 
 export function validateGeneratedApp(payload: GeneratedAppPayload): ValidationIssue[] {
@@ -29,28 +35,31 @@ export function validateGeneratedApp(payload: GeneratedAppPayload): ValidationIs
     }
   }
 
-  // 2. 括號與引號基本平衡檢查
-  const pairs: Array<[string, string]> = [
-    ['(', ')'],
-    ['[', ']'],
-    ['{', '}'],
-  ];
-  for (const [open, close] of pairs) {
-    let depth = 0;
-    for (const ch of code) {
-      if (ch === open) depth++;
-      if (ch === close) depth--;
-      if (depth < 0) break;
-    }
-    if (depth !== 0) {
-      issues.push({ level: 'error', message: `Python 程式碼括號 ${open}${close} 不對稱，可能語法錯誤。` });
-    }
+  if (new TextEncoder().encode(code).length > 32768)
+    issues.push({ level: 'error', message: '請精簡原始碼至 32 KiB 內' });
+  if (payload.files) {
+    const modules = Object.values(payload.files).join('\n');
+    for (const [pattern, message] of [
+      [/(?:^|;)\s*(?:import|from)\s+/m, '模組由底座注入，請移除額外 import'],
+      [/\[[^\]\n]*\]\s*\*\s*[1-9]\d{4,}/, '禁止建立大型常駐陣列'],
+      [/\b(?:bytearray|bytes|range)\(\s*[1-9]\d{5,}/, '配置或迴圈過大'],
+    ] as const)
+      if (pattern.test(modules)) issues.push({ level: 'error', message });
+    if (
+      (modules.match(/^\s*while\s+/gm) ?? []).length !== 1 ||
+      !/time\.sleep_ms\(/.test(payload.files['main.py'])
+    )
+      issues.push({ level: 'error', message: '只允許一個讓出 CPU 的主迴圈' });
+    if (!/back|long_pressed|restart/.test(payload.files['state.py']))
+      issues.push({ level: 'warning', message: '請確認狀態機有返回或重玩路徑' });
   }
-
   // 3. 檢查是否有定義三鍵互動（Up / Down / Confirm）
   const hasButtons = /\b(UP|DOWN|CONFIRM|btn_up|btn_down|btn_confirm|keys)\b/i.test(code);
   if (!hasButtons) {
-    issues.push({ level: 'warning', message: '未偵測到明顯的三鍵（Up / Down / Confirm）處理邏輯，建議確認操作完整。' });
+    issues.push({
+      level: 'warning',
+      message: '未偵測到明顯的三鍵（Up / Down / Confirm）處理邏輯，建議確認操作完整。',
+    });
   }
 
   // 4. 檢查是否使用 240x320 全螢幕繪圖 API
@@ -60,7 +69,7 @@ export function validateGeneratedApp(payload: GeneratedAppPayload): ValidationIs
   }
 
   // 5. 簡體字檢查（僅檢查真正簡體字形）
-  const simplifiedOnly = /[体点开暂设图鉴记录时完数级声颜画质确返]/;
+  const simplifiedOnly = /[体点开暂设图鉴录时数级声颜画质确]/;
   if (simplifiedOnly.test(code) || simplifiedOnly.test(payload.title)) {
     issues.push({ level: 'warning', message: '偵測到疑似簡體字元，建議改為標準繁體中文以免字型子集缺字。' });
   }

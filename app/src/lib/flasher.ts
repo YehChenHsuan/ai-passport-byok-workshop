@@ -1,3 +1,4 @@
+import SparkMD5 from 'spark-md5';
 // ESP32-C3 瀏覽器端刷機模組（桌面保留原生 Web Serial 460800；Android Chrome 使用自建無死鎖 WebUSB OTG 驅動）
 import { ESPLoader, Transport } from 'esptool-js';
 import { diagnoseWebUsbDevice, requestWebUsbSerialPort } from './webUsbSerial';
@@ -13,7 +14,8 @@ export interface FlashDeviceEnv {
 
 export function detectFlashEnvironment(): FlashDeviceEnv {
   const ua = navigator.userAgent || '';
-  const isIos = /iPad|iPhone|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const isIos =
+    /iPad|iPhone|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   const isAndroid = /Android/i.test(ua);
   const hasWebSerial = 'serial' in navigator;
   const hasWebUsb = 'usb' in navigator;
@@ -25,7 +27,8 @@ export function detectFlashEnvironment(): FlashDeviceEnv {
       hasWebSerial,
       hasWebUsb,
       canFlash: false,
-      guideText: 'iPhone / iPad 不支援透過瀏覽器 USB 刷機，請下載 .bin 後改用電腦或 Android Chrome（OTG）燒錄。',
+      guideText:
+        'iPhone / iPad 不支援透過瀏覽器 USB 刷機，請下載 .bin 後改用電腦或 Android Chrome（OTG）燒錄。',
     };
   }
 
@@ -49,7 +52,7 @@ export function detectFlashEnvironment(): FlashDeviceEnv {
       hasWebSerial: false,
       hasWebUsb: true,
       canFlash: true,
-      guideText: '已啟用 Android WebUSB OTG 自建驅動：請接上 OTG 線並保持 AI Passport 螢幕亮起，點擊下方按鈕選取裝置即可燒錄。',
+      guideText: 'Android WebUSB 實驗模式。先測試 OTG 介面能否取得，系統拒絕時請下載 .bin 改用電腦。',
     };
   }
 
@@ -68,13 +71,26 @@ export interface FlashCallbacks {
   onProgress: (percent: number) => void;
   onHardwareVerified: (info: { chipName: string; flashSizeMB: number }) => void;
   allowAllUsbDevices?: boolean;
+  baud?: number;
+  manualBoot?: boolean;
+  preferUsb?: boolean;
 }
 
 /** 執行一次免燒錄的 USB / OTG 硬體偵測診斷 */
-export async function runDeviceDiagnostic(onLog: (msg: string) => void, allowAllUsbDevices = true): Promise<void> {
+export async function runDeviceDiagnostic(
+  onLog: (msg: string) => void,
+  allowAllUsbDevices = true,
+  preferUsb = false,
+): Promise<void> {
   const env = detectFlashEnvironment();
-  if (env.hasWebSerial) {
-    const navSerial = (navigator as unknown as { serial?: { requestPort: () => Promise<{ getInfo: () => { usbVendorId?: number; usbProductId?: number } }> } }).serial!;
+  if (env.hasWebSerial && !preferUsb) {
+    const navSerial = (
+      navigator as unknown as {
+        serial?: {
+          requestPort: () => Promise<{ getInfo: () => { usbVendorId?: number; usbProductId?: number } }>;
+        };
+      }
+    ).serial!;
     onLog('正在呼叫瀏覽器序列埠選擇器（無篩選條件）...');
     const port = await navSerial.requestPort();
     const info = port.getInfo();
@@ -98,25 +114,38 @@ export async function runDeviceDiagnostic(onLog: (msg: string) => void, allowAll
  */
 export async function flashMergedBinViaSerial(
   binBuffer: ArrayBuffer,
-  callbacks: FlashCallbacks
+  callbacks: FlashCallbacks,
 ): Promise<void> {
   type SerialPortLike = ConstructorParameters<typeof Transport>[0];
-  const navSerial = (navigator as unknown as { serial?: { requestPort: () => Promise<SerialPortLike> } }).serial;
+  const navSerial = (navigator as unknown as { serial?: { requestPort: () => Promise<SerialPortLike> } })
+    .serial;
   const hasWebUsb = 'usb' in navigator;
 
   let port: SerialPortLike;
   let usingWebUsb = false;
-  if (navSerial) {
+  if (navSerial && !callbacks.preferUsb) {
     port = await navSerial.requestPort();
   } else if (hasWebUsb) {
     usingWebUsb = true;
     callbacks.onLog('使用 Android WebUSB OTG 自建驅動選取裝置...');
-    port = (await requestWebUsbSerialPort(Boolean(callbacks.allowAllUsbDevices))) as unknown as SerialPortLike;
+    port = (await requestWebUsbSerialPort(
+      Boolean(callbacks.allowAllUsbDevices),
+    )) as unknown as SerialPortLike;
   } else {
     throw new Error('瀏覽器不支援 Web Serial 或 WebUSB API。');
   }
 
-  const transport = new Transport(port, true);
+  const info = port.getInfo();
+  callbacks.onLog(
+    'USB ' +
+      (info.usbVendorId?.toString(16) ?? '?') +
+      ':' +
+      (info.usbProductId?.toString(16) ?? '?') +
+      ' · ' +
+      (usingWebUsb ? 'WebUSB 115200' : 'Serial ' + (callbacks.baud ?? 460800)),
+  );
+  let transport = new PassportTransport(port, false);
+  const wake = navigator.wakeLock?.request('screen').catch(() => undefined);
 
   const terminal = {
     clean: () => {},
@@ -127,16 +156,30 @@ export async function flashMergedBinViaSerial(
   };
 
   // Android WebUSB 原生 USB-Serial-JTAG 維持 115200 避免重新協商波特率斷線；桌面維持 460800 高速燒錄
-  const loader = new ESPLoader({
-    transport,
-    baudrate: usingWebUsb ? 115200 : 460800,
-    romBaudrate: 115200,
-    terminal,
-  });
+  const createLoader = (baudrate: number) =>
+    new ESPLoader({
+      transport,
+      baudrate,
+      romBaudrate: 115200,
+      terminal,
+    });
 
   try {
     callbacks.onLog('正在握手連接 ESP32-C3...');
-    const chipDesc = await loader.main();
+    const speed = usingWebUsb ? 115200 : (callbacks.baud ?? 460800);
+    let loader = createLoader(speed);
+    const mode = callbacks.manualBoot ? 'no_reset' : 'default_reset';
+    let chipDesc: string;
+    try {
+      chipDesc = await loader.main(mode);
+    } catch (error) {
+      if (speed === 115200 || !/(timeout|connect|baud|no serial|packet)/i.test(String(error))) throw error;
+      callbacks.onLog('高速握手失敗，尚未寫入。改用同一裝置 115200 重試一次。');
+      await transport.disconnect();
+      transport = new PassportTransport(port, false);
+      loader = createLoader(115200);
+      chipDesc = await loader.main(mode);
+    }
     callbacks.onLog(`偵測到晶片：${chipDesc}`);
 
     if (!chipDesc.toUpperCase().includes('ESP32-C3')) {
@@ -144,6 +187,7 @@ export async function flashMergedBinViaSerial(
     }
 
     const flashSizeKb = await loader.getFlashSize();
+    if (!Number.isFinite(flashSizeKb) || flashSizeKb < 8192) throw Error('無法確認至少 8 MB Flash，停止寫入');
     const flashSizeMB = Math.round((flashSizeKb / 1024) * 10) / 10;
     const neededKb = Math.ceil(binBuffer.byteLength / 1024);
     callbacks.onLog(`實機 Flash 容量：${flashSizeMB} MB（${flashSizeKb} KB），映像需求：${neededKb} KB`);
@@ -169,21 +213,66 @@ export async function flashMergedBinViaSerial(
       flashFreq: 'keep',
       eraseAll: false,
       compress: true,
+      calculateMD5Hash: (image) => SparkMD5.hashBinary(image),
       reportProgress: (_idx, written, total) => {
         const pct = Math.min(100, Math.round((written / total) * 100));
         callbacks.onProgress(pct);
       },
     });
 
-    callbacks.onLog('燒錄完成！正在重啟裝置...');
-    await loader.after();
+    callbacks.onLog('裝置 MD5 校驗通過！正在重啟裝置...');
+    if (callbacks.manualBoot) callbacks.onLog('已略過重置，請手動重新開機');
+    else await loader.after();
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (msg.includes('Failed to connect') || msg.includes('No serial data') || msg.includes('timeout')) {
-      callbacks.onLog('💡 排錯提示：若卡在連線中，請確認 AI Passport 螢幕已亮起，或先按住主按鍵（GPIO0）再插上 USB 線進入下載模式後重試。');
+      callbacks.onLog(
+        '💡 排錯提示：若卡在連線中，請確認 AI Passport 螢幕已亮起，若裝置已依原廠方式進入下載模式，請選「略過自動重置」重試。',
+      );
     }
     throw err;
   } finally {
-    await transport.disconnect();
+    void wake?.then((lock) => lock?.release());
+    try {
+      await transport.disconnect();
+    } catch {
+      await port.close().catch(() => undefined);
+    }
+  }
+}
+
+// esptool-js 0.5.7 的 readLoop 逾時後會留下未結束的 reader.read()。
+// 沿用同一個讀取直到資料抵達，以免舊請求吃掉下一次 SYNC 回覆。
+export class PassportTransport extends Transport {
+  private pending?: Promise<ReadableStreamReadResult<Uint8Array>>;
+  private owner?: ReadableStreamDefaultReader<Uint8Array>;
+  override async newRead(count: number, timeout: number) {
+    // 固定版本的內部緩衝區亦由 SLIP 解碼器回填。
+    const io = this as unknown as { reader: ReadableStreamDefaultReader<Uint8Array>; buffer: Uint8Array };
+    if (this.owner !== io.reader) {
+      this.pending = undefined;
+      this.owner = io.reader;
+    }
+    while (io.buffer.length < count) {
+      this.pending ??= io.reader.read();
+      let timer = 0;
+      try {
+        const packet = await Promise.race([
+          this.pending,
+          new Promise<null>((resolve) => {
+            timer = window.setTimeout(() => resolve(null), timeout);
+          }),
+        ]);
+        if (!packet) break;
+        this.pending = undefined;
+        if (packet.done) throw Error('USB 連線已關閉');
+        io.buffer = this.appendArray(io.buffer, packet.value);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    const result = io.buffer.slice(0, count);
+    io.buffer = io.buffer.slice(count);
+    return result;
   }
 }

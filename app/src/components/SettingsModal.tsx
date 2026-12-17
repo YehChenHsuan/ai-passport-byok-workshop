@@ -2,13 +2,7 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Eye, EyeOff, KeyRound, Trash2, Upload, X } from 'lucide-react';
 import { testApiConnection } from '../lib/agent';
-import {
-  clearApiKey,
-  maskApiKey,
-  PROVIDER_PRESETS,
-  saveByokConfig,
-  setApiKey,
-} from '../lib/keyVault';
+import { clearApiKey, maskApiKey, PROVIDER_PRESETS, saveByokConfig, setApiKey } from '../lib/keyVault';
 import { importProjectZip } from '../lib/projectZip';
 import { getStorageStats, saveProject } from '../lib/storage';
 import type { ByokConfig, ProviderId } from '../lib/types';
@@ -35,7 +29,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [showKey, setShowKey] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [testing, setTesting] = useState(false);
-  const [storageInfo, setStorageInfo] = useState<{ usageMB: number; quotaMB: number }>({ usageMB: 0, quotaMB: 0 });
+  const [storageInfo, setStorageInfo] = useState<{ usageMB: number; quotaMB: number }>({
+    usageMB: 0,
+    quotaMB: 0,
+  });
   const [importMsg, setImportMsg] = useState('');
 
   useEffect(() => {
@@ -55,10 +52,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const handleProviderChange = (providerId: ProviderId) => {
     const preset = PROVIDER_PRESETS.find((p) => p.id === providerId);
     if (!preset) return;
+    if (providerId !== draftConfig.provider) setDraftKey('');
     setDraftConfig((prev) => ({
       ...prev,
       provider: providerId,
-      baseUrl: preset.baseUrl || prev.baseUrl,
+      baseUrl: preset.baseUrl,
       model: preset.defaultModel || prev.model,
     }));
   };
@@ -93,7 +91,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (!file) return;
     try {
       const proj = await importProjectZip(file);
-      await saveProject(proj);
+      await saveProject(proj, false);
       await onProjectsChanged();
       setImportMsg(`已成功匯入專案「${proj.title}」！`);
     } catch (err) {
@@ -164,14 +162,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <input
             className="input"
             value={draftConfig.baseUrl}
-            onChange={(e) => setDraftConfig((prev) => ({ ...prev, baseUrl: e.target.value }))}
+            onChange={(e) => {
+              const baseUrl = e.target.value;
+              setDraftKey('');
+              setDraftConfig((prev) => ({ ...prev, baseUrl }));
+            }}
             placeholder="https://api.deepseek.com"
           />
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <label style={{ fontSize: 13, fontWeight: 600 }}>您的 API Key（目前：{maskApiKey(draftKey)}）</label>
+            <label style={{ fontSize: 13, fontWeight: 600 }}>
+              您的 API Key（目前：{maskApiKey(draftKey)}）
+            </label>
             <button type="button" className="btn btn-sm" onClick={() => setShowKey((s) => !s)}>
               {showKey ? <EyeOff size={14} /> : <Eye size={14} />}
             </button>
@@ -183,7 +187,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             spellCheck={false}
             value={draftKey}
             onChange={(e) => setDraftKey(e.target.value)}
-            placeholder="貼上您自己的 API Key（絕不上傳或寫入 log）"
+            placeholder="貼上您自己的 API Key（只傳送到選定端點）"
           />
         </div>
 
@@ -197,7 +201,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </label>
 
         <div style={{ display: 'flex', gap: 8 }}>
-          <button type="button" className="btn btn-sm" style={{ flex: 1 }} disabled={testing} onClick={handleTest}>
+          <button
+            type="button"
+            className="btn btn-sm"
+            style={{ flex: 1 }}
+            disabled={testing}
+            onClick={handleTest}
+          >
             <CheckCircle2 size={15} /> {testing ? '測試中...' : '測試連線'}
           </button>
           <button type="button" className="btn btn-sm btn-danger" onClick={handleClearKey}>
@@ -206,7 +216,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
 
         {testResult && (
-          <div className={`badge ${testResult.ok ? 'ok' : 'err'}`} style={{ whiteSpace: 'normal', padding: 8 }}>
+          <div
+            className={`badge ${testResult.ok ? 'ok' : 'err'}`}
+            style={{ whiteSpace: 'normal', padding: 8 }}
+          >
             {testResult.message}
           </div>
         )}
@@ -230,7 +243,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
 
         <div className="muted-text" style={{ fontSize: 11 }}>
-          <strong>第三方授權與誠實聲明：</strong>PassportSim（MIT License, Copyright Kevin Cui）；字型規範採用 Noto Sans CJK TC（SIL OFL 1.1 子集）；ESP-IDF／esptool-js 遵循各自開源授權。本工坊不收集遙測、不上傳專案或金鑰。
+          <strong>第三方授權與誠實聲明：</strong>PassportSim（MIT License, Copyright Kevin Cui）；字型規範採用
+          Noto Sans CJK TC（SIL OFL 1.1 子集）；ESP-IDF／esptool-js
+          遵循各自開源授權。本工坊不收集遙測、不上傳專案或金鑰。
         </div>
       </div>
     </div>

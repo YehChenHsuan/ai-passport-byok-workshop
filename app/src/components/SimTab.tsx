@@ -1,3 +1,4 @@
+import {LONG_PRESS_MS} from '../lib/timing';
 // ▶ 模擬分頁：240×320 AI Passport 螢幕 + 上／確定／下三鍵（支援即時執行 AI 生成的 main.py）
 import React, { useEffect, useRef, useState } from 'react';
 import { Camera, ExternalLink, Pause, Play, RotateCcw, Volume2, VolumeX, Wrench } from 'lucide-react';
@@ -57,7 +58,7 @@ export const SimTab: React.FC<SimTabProps> = ({
     return () => document.removeEventListener('visibilitychange', onVis);
   }, []);
 
-  // 若選擇的是「本機 AI 生成作品」，啟動 Pyodide 沙箱真正執行 main.py
+  // 若選擇的是「本機 AI 生成作品」，啟動 PocketPy WASM真正執行 main.py
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -75,7 +76,7 @@ export const SimTab: React.FC<SimTabProps> = ({
       setSimStatus('準備啟動 Python 模擬引擎...');
       void startPythonSimulation(
         canvas,
-        selectedProject.mainPy,
+        selectedProject.firmwareBin,
         keyCtrlRef.current,
         (msg) => {
           if (!cancelled) setSimStatus(msg);
@@ -85,7 +86,7 @@ export const SimTab: React.FC<SimTabProps> = ({
             setSimError(errMsg);
             setSimStatus('執行發生錯誤');
           }
-        }
+        },
       )
         .then((handle) => {
           if (cancelled) {
@@ -130,6 +131,7 @@ export const SimTab: React.FC<SimTabProps> = ({
   }, [selectedProject, selectedTemplate, restartNonce]);
 
   const handlePressStart = (key: PassportKey) => {
+    if (keyCtrlRef.current.down.size) return;
     unlockAudio();
     setPressedKey(key);
     keyCtrlRef.current.down.add(key);
@@ -137,17 +139,18 @@ export const SimTab: React.FC<SimTabProps> = ({
     longPressTimerRef.current = window.setTimeout(() => {
       longPressedRef.current = true;
       keyCtrlRef.current.longPressed.add(key);
-    }, 500);
+    }, LONG_PRESS_MS);
   };
 
-  const handlePressEnd = (key: PassportKey) => {
+  const handlePressEnd = (key: PassportKey, cancelled = false) => {
+    if (!keyCtrlRef.current.down.has(key)) return;
     setPressedKey(null);
     keyCtrlRef.current.down.delete(key);
     if (longPressTimerRef.current) {
       clearTimeout(longPressTimerRef.current);
       longPressTimerRef.current = null;
     }
-    if (!longPressedRef.current) {
+    if (!cancelled && !longPressedRef.current) {
       keyCtrlRef.current.pressed.add(key);
     }
   };
@@ -245,16 +248,24 @@ export const SimTab: React.FC<SimTabProps> = ({
       {/* AI Passport 螢幕 + 下方三鍵 */}
       <div className="sim-bezel">
         <div className="sim-screen-wrap">
-          <canvas ref={canvasRef} width={240} height={320} style={{ display: 'block', width: 240, height: 320 }} />
+          <canvas
+            ref={canvasRef}
+            width={240}
+            height={320}
+            style={{ display: 'block', width: 240, height: 320 }}
+          />
         </div>
 
         <div className="sim-keys-row">
           <button
             type="button"
             className={`hw-key ${pressedKey === 'up' ? 'pressed' : ''}`}
-            onPointerDown={() => handlePressStart('up')}
+            onPointerDown={(e) => {
+              e.currentTarget.setPointerCapture(e.pointerId);
+              handlePressStart('up');
+            }}
             onPointerUp={() => handlePressEnd('up')}
-            onPointerCancel={() => handlePressEnd('up')}
+            onPointerCancel={() => handlePressEnd('up', true)}
           >
             <span>▲</span>
             <span style={{ fontSize: 11, color: '#94a3b8' }}>上</span>
@@ -262,9 +273,12 @@ export const SimTab: React.FC<SimTabProps> = ({
           <button
             type="button"
             className={`hw-key ${pressedKey === 'confirm' ? 'pressed' : ''}`}
-            onPointerDown={() => handlePressStart('confirm')}
+            onPointerDown={(e) => {
+              e.currentTarget.setPointerCapture(e.pointerId);
+              handlePressStart('confirm');
+            }}
             onPointerUp={() => handlePressEnd('confirm')}
-            onPointerCancel={() => handlePressEnd('confirm')}
+            onPointerCancel={() => handlePressEnd('confirm', true)}
           >
             <span>●</span>
             <span style={{ fontSize: 11, color: '#94a3b8' }}>確定 / 長按</span>
@@ -272,9 +286,12 @@ export const SimTab: React.FC<SimTabProps> = ({
           <button
             type="button"
             className={`hw-key ${pressedKey === 'down' ? 'pressed' : ''}`}
-            onPointerDown={() => handlePressStart('down')}
+            onPointerDown={(e) => {
+              e.currentTarget.setPointerCapture(e.pointerId);
+              handlePressStart('down');
+            }}
             onPointerUp={() => handlePressEnd('down')}
-            onPointerCancel={() => handlePressEnd('down')}
+            onPointerCancel={() => handlePressEnd('down', true)}
           >
             <span>▼</span>
             <span style={{ fontSize: 11, color: '#94a3b8' }}>下</span>
@@ -306,7 +323,9 @@ export const SimTab: React.FC<SimTabProps> = ({
         </div>
 
         <div className="muted-text">
-          <strong>真實度誠實標示：</strong>模擬器運行 ≠ 實機測試。實體機的背光色彩、三鍵機械手感、音訊、Wi-Fi／BLE、功耗與實際 FPS 仍須刷入 AI Passport 實機驗證。
+          <strong>真實度誠實標示：</strong>模擬器運行 ≠
+          實機測試。實體機的背光色彩、三鍵機械手感、音訊、Wi-Fi／BLE、功耗與實際 FPS 仍須刷入 AI Passport
+          實機驗證。
         </div>
       </div>
     </>

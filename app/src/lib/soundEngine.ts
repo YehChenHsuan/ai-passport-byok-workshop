@@ -4,14 +4,28 @@ let audioCtx: AudioContext | null = null;
 let muted = false;
 
 const NOTE_FREQ: Record<string, number> = {
-  C4: 261.63, D4: 293.66, E4: 329.63, F4: 349.23, G4: 392.0, A4: 440.0, B4: 493.88,
-  C5: 523.25, D5: 587.33, E5: 659.25, F5: 698.46, G5: 783.99, A5: 880.0, B5: 987.77,
+  C4: 261.63,
+  D4: 293.66,
+  E4: 329.63,
+  F4: 349.23,
+  G4: 392.0,
+  A4: 440.0,
+  B4: 493.88,
+  C5: 523.25,
+  D5: 587.33,
+  E5: 659.25,
+  F5: 698.46,
+  G5: 783.99,
+  A5: 880.0,
+  B5: 987.77,
   C6: 1046.5,
 };
 
 function getContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
-  const Ctor = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  const Ctor =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
   if (!Ctor) return null;
   if (!audioCtx) {
     audioCtx = new Ctor();
@@ -41,7 +55,7 @@ export function playTone(
   durationMs = 100,
   wave: OscillatorType = 'sine',
   volume = 0.25,
-  delaySec = 0
+  delaySec = 0,
 ): void {
   if (muted) return;
   const ctx = getContext();
@@ -73,7 +87,9 @@ export function playTone(
 /** 播放內建經典互動音效 */
 export function playSfx(name: string): void {
   if (muted) return;
-  const key = String(name || 'click').toLowerCase().trim();
+  const key = String(name || 'click')
+    .toLowerCase()
+    .trim();
   switch (key) {
     case 'woodfish': {
       // 空靈木魚雙頻共鳴敲擊音
@@ -136,7 +152,7 @@ export function playMelody(notes: Array<[string | number, number]>): void {
     const freq =
       typeof rawNote === 'number'
         ? rawNote
-        : NOTE_FREQ[String(rawNote).toUpperCase().trim()] ?? (Number(rawNote) || 0);
+        : (NOTE_FREQ[String(rawNote).toUpperCase().trim()] ?? (Number(rawNote) || 0));
     if (freq > 0) {
       playTone(freq, ms * 0.9, 'triangle', 0.2, offsetSec);
     }

@@ -34,7 +34,11 @@ function parseImageHeader(view: DataView, offset: number): { magicOk: boolean; c
 }
 
 /** 解析 @0x8000 的 ESP-IDF Partition Table */
-function parsePartitionTable(bytes: Uint8Array): { magicOk: boolean; entries: PartitionEntry[]; overlap: boolean } {
+function parsePartitionTable(bytes: Uint8Array): {
+  magicOk: boolean;
+  entries: PartitionEntry[];
+  overlap: boolean;
+} {
   if (bytes.length < PARTITION_TABLE_OFFSET + 32) {
     return { magicOk: false, entries: [], overlap: false };
   }
@@ -51,8 +55,7 @@ function parsePartitionTable(bytes: Uint8Array): { magicOk: boolean; entries: Pa
     if (m0 === 0xff && m1 === 0xff) break; // 結束標記
     if (m0 === 0xeb && m1 === 0xeb) break; // MD5 校驗區
     if (m0 !== PARTITION_ENTRY_MAGIC_0 || m1 !== PARTITION_ENTRY_MAGIC_1) {
-      if (i === 0) return { magicOk: false, entries: [], overlap: false };
-      break;
+      return { magicOk: false, entries: [], overlap: false };
     }
     magicOk = true;
     const type = bytes[pos + 2];
@@ -90,7 +93,7 @@ function parsePartitionTable(bytes: Uint8Array): { magicOk: boolean; entries: Pa
  */
 export async function inspectEsp32MergedBin(
   buffer: ArrayBuffer,
-  expectedSha256?: string
+  expectedSha256?: string,
 ): Promise<BinaryInspectionResult> {
   const bytes = new Uint8Array(buffer);
   const view = new DataView(buffer);
@@ -114,7 +117,9 @@ export async function inspectEsp32MergedBin(
     errors.push('@0x0 Bootloader magic byte 錯誤（預期 0xE9）。');
   }
   if (boot.chipId !== ESP32_C3_CHIP_ID) {
-    errors.push(`@0x0 Bootloader 晶片 ID 錯誤（讀到 0x${boot.chipId?.toString(16) ?? '??'}，預期 ESP32-C3 = 0x0005）。`);
+    errors.push(
+      `@0x0 Bootloader 晶片 ID 錯誤（讀到 0x${boot.chipId?.toString(16) ?? '??'}，預期 ESP32-C3 = 0x0005）。`,
+    );
   }
 
   const pt = parsePartitionTable(bytes);
@@ -136,9 +141,21 @@ export async function inspectEsp32MergedBin(
     errors.push('@0x10000 App 映像 magic byte 錯誤（預期 0xE9）。');
   }
   if (app.chipId !== ESP32_C3_CHIP_ID) {
-    errors.push(`@0x10000 App 晶片 ID 錯誤（讀到 0x${app.chipId?.toString(16) ?? '??'}，預期 ESP32-C3 = 0x0005）。`);
+    errors.push(
+      `@0x10000 App 晶片 ID 錯誤（讀到 0x${app.chipId?.toString(16) ?? '??'}，預期 ESP32-C3 = 0x0005）。`,
+    );
   }
 
+  if (
+    pt.entries.some((e) => e.name === 'aipb') ||
+    (bytes.length >= 0x200004 && view.getUint32(0x200000) === 0x41495042)
+  ) {
+    try {
+      readBundle(buffer);
+    } catch {
+      errors.push('AIPB 損壞或缺少應用，請重新打包');
+    }
+  }
   warnings.push('使用 merged .bin 從 0x0 燒錄可能清除或重置 NVS 保存資料（如最高分／收藏紀錄）。');
 
   return {
@@ -170,7 +187,7 @@ export async function packRoute1BMergedBin(
   baseBin: ArrayBuffer,
   mainPy: string,
   assets: Record<string, Uint8Array>,
-  font16Bin?: Uint8Array
+  font16Bin?: Uint8Array,
 ): Promise<{ buffer: ArrayBuffer; sha256: string; payloadBytes: number }> {
   const baseBytes = new Uint8Array(baseBin);
   const encoder = new TextEncoder();
@@ -182,7 +199,21 @@ export async function packRoute1BMergedBin(
   if (font16Bin && font16Bin.length > 8) {
     files.push({ name: 'font16.bin', data: font16Bin });
   }
+  if (files[0].data.length > 32768 || (font16Bin?.length ?? 0) > 65536)
+    throw Error('程式超過 32 KiB 或字模超過 64 KiB');
+  if (Object.keys(assets).length > 32) throw Error('累計素材超過 32 張');
+  let pixels = 0;
   for (const [name, data] of Object.entries(assets)) {
+    if (data.length < 6) throw Error('素材不完整');
+    const v = new DataView(data.buffer, data.byteOffset, data.byteLength);
+    const area = v.getUint16(0, true) * v.getUint16(2, true);
+    if (
+      v.getUint16(0, true) > 240 ||
+      v.getUint16(2, true) > 320 ||
+      4 + area * 2 !== data.length ||
+      (pixels += area) > 320000
+    )
+      throw Error('素材尺寸不符或累計超過 32 萬像素');
     files.push({ name, data });
   }
 
@@ -200,6 +231,13 @@ export async function packRoute1BMergedBin(
   }
 
   const bundleSize = headerSize + bodySize;
+  if (
+    files.length > 64 ||
+    new Set(files.map((f) => f.name)).size !== files.length ||
+    entryRecords.some((r) => !r.nameBytes.length || r.nameBytes.length > 255 || r.nameBytes.includes(0)) ||
+    bundleSize > 0x200000
+  )
+    throw Error('AIPB 檔案數、名稱或大小不合法');
   const bundle = new Uint8Array(bundleSize);
   const bundleView = new DataView(bundle.buffer);
 
@@ -225,15 +263,9 @@ export async function packRoute1BMergedBin(
     dataCursor += rec.data.length;
   }
 
-  // 3. 檢查 Base .bin 是否具備 aipb 分割區（@0x200000）；若有則寫入 0x200000，否則附掛於 4KB 對齊尾端
-  const pt = parsePartitionTable(baseBytes);
-  const aipbPart = pt.entries.find((e) => e.name === 'aipb' || e.subtype === 0x99);
-  const targetOffset = aipbPart
-    ? aipbPart.offset
-    : baseBytes.length <= AIPB_PARTITION_OFFSET && pt.entries.some((e) => e.offset + e.size > AIPB_PARTITION_OFFSET)
-      ? Math.ceil(baseBytes.length / 4096) * 4096
-      : Math.ceil(baseBytes.length / 4096) * 4096;
-
+  const targetOffset = AIPB_PARTITION_OFFSET;
+  const part = requirePartition(baseBytes);
+  if (bundleSize > part.size) throw Error('超出 AIPB 容量');
   const totalSize = Math.max(baseBytes.length, targetOffset + bundle.length);
   if (totalSize > FLASH_8MB_BYTES) {
     throw new Error('打包後韌體超過 8MB Flash 上限，請精簡素材或程式碼。');
@@ -250,4 +282,60 @@ export async function packRoute1BMergedBin(
     sha256,
     payloadBytes: bundle.length,
   };
+}
+
+function requirePartition(bytes: Uint8Array) {
+  const pt = parsePartitionTable(bytes);
+  const part = pt.entries.find(
+    (e) => e.name === 'aipb' && e.type === 1 && e.subtype === 0x99 && e.offset === AIPB_PARTITION_OFFSET,
+  );
+  if (!part || pt.overlap || !pt.magicOk || part.size <= 0 || part.offset + part.size > FLASH_8MB_BYTES)
+    throw Error('底座缺少有效的 AIPB 分割區');
+  return part;
+}
+
+export function readBundle(buffer: ArrayBuffer) {
+  const bytes = new Uint8Array(buffer);
+  const { offset, size } = requirePartition(bytes);
+  const v = new DataView(buffer, offset, Math.min(size, bytes.length - offset));
+  const count = v.getUint16(6, true);
+  if (v.getUint32(0) !== 0x41495042 || v.getUint16(4, true) !== 1 || !count || count > 64)
+    throw Error('AIPB 標頭錯誤');
+  const decode = new TextDecoder('utf8', { fatal: true });
+  const entries = new Map<string, number>();
+  let pos = 8;
+  for (let i = 0; i < count; i++) {
+    const len = v.getUint16(pos, true);
+    pos += 2;
+    const name = decode.decode(bytes.subarray(offset + pos, offset + pos + len));
+    pos += len;
+    if (!name || name.includes('\0') || entries.has(name)) throw Error('AIPB 檔名錯誤');
+    entries.set(name, v.getUint32(pos, true));
+    pos += 4;
+  }
+  let code = '',
+    font = new Uint8Array(0);
+  for (const [name, len] of entries) {
+    if (pos + len > v.byteLength) throw Error('AIPB 內容截斷');
+    const data = bytes.subarray(offset + pos, offset + pos + len);
+    if (name === 'main.py' && len < 256 * 1024) code = decode.decode(data);
+    if (name === 'font16.bin') {
+      const f = new DataView(buffer, offset + pos, len);
+      if (f.getUint32(0) !== 0x464e5431 || 8 + 36 * f.getUint32(4, true) !== len)
+        throw Error('FNT1 格式錯誤');
+      font = data.slice();
+    }
+    pos += len;
+  }
+  if (!code.trim() || code.includes('\0')) throw Error('缺少有效 main.py');
+  return { code, font, payloadBytes: pos };
+}
+
+export async function wirelessBundle(bin: ArrayBuffer) {
+  const { payloadBytes, code, font } = readBundle(bin);
+  if (payloadBytes > 0x200000 || font.length > 65536 || new TextEncoder().encode(code).length > 32768)
+    throw Error('超過無線更新容量');
+  const payload = bin.slice(AIPB_PARTITION_OFFSET, AIPB_PARTITION_OFFSET + payloadBytes);
+  const digest = await crypto.subtle.digest('SHA-256', payload);
+  return new Blob([digest, payload], { type: 'application/octet-stream' });
 }

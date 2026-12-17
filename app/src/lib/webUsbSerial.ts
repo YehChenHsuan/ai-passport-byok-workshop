@@ -37,8 +37,7 @@ const KNOWN_USB_FILTERS = [
   { vendorId: 0x303a }, // Espressif 全系列
   { vendorId: 0x1a86 }, // WCH CH340 / CH341 / CH343 / CH9102
   { vendorId: 0x10c4 }, // Silicon Labs CP210x
-  { vendorId: 0x0403 }, // FTDI
-  { classCode: 0x02 },  // 通用 USB CDC-ACM
+  { classCode: 0x02 }, // 通用 USB CDC-ACM
 ];
 
 type ChipProtocol = 'cdc' | 'ch34x' | 'cp210x' | 'vendor';
@@ -74,25 +73,34 @@ export class WebUsbSerialPort {
     if (!this.readableStream) {
       const dev = this.device;
       const epIn = this.inEndpoint;
+      let cancelled = false;
       const pkt = Math.max(64, this.packetSize);
       this.readableStream = new ReadableStream<Uint8Array>({
         pull: async (controller) => {
           try {
-            const res = await dev.transferIn(epIn, pkt);
-            if (res.status === 'ok' && res.data && res.data.byteLength > 0) {
-              const copy = new Uint8Array(res.data.byteLength);
-              copy.set(new Uint8Array(res.data.buffer, res.data.byteOffset, res.data.byteLength));
-              controller.enqueue(copy);
-            } else if (res.status === 'stall') {
-              await new Promise((r) => setTimeout(r, 20));
+            while (!cancelled && this.readableStream) {
+              const res = await dev.transferIn(epIn, pkt);
+              if (cancelled) return;
+              if (res.status === 'ok' && res.data && res.data.byteLength > 0) {
+                const copy = new Uint8Array(res.data.byteLength);
+                copy.set(new Uint8Array(res.data.buffer, res.data.byteOffset, res.data.byteLength));
+                controller.enqueue(copy);
+                return;
+              } else if (res.status !== 'ok') {
+                throw Error('USB IN ' + res.status);
+              } else {
+                await new Promise((r) => setTimeout(r, 4));
+              }
             }
           } catch (err) {
+            if (cancelled) return;
             // 讀取失敗或取消時重置 stream 參考，避免 esptool-js 下次重讀死鎖
             this.readableStream = null;
             controller.error(err);
           }
         },
         cancel: () => {
+          cancelled = true;
           // 關鍵修復：esptool-js 取消舊 reader 後立即清空，讓下次 getReader() 能重建新串流
           this.readableStream = null;
         },
@@ -126,71 +134,78 @@ export class WebUsbSerialPort {
 
   async open(options: { baudRate?: number } = {}): Promise<void> {
     this.baudRate = options.baudRate || 115200;
-    await this.device.open();
-    if (!this.device.configuration) {
-      await this.device.selectConfiguration(1);
-    }
+    try {
+      await this.device.open();
+      if (!this.device.configuration) {
+        await this.device.selectConfiguration(1);
+      }
 
-    const ifaces = this.device.configuration?.interfaces || [];
-    const vid = this.device.vendorId;
+      const ifaces = this.device.configuration?.interfaces || [];
+      const vid = this.device.vendorId;
 
-    // 1. 判斷晶片協定與尋找正確 Bulk In/Out 介面
-    const cdcCtrl = ifaces.find((i) => i.alternates[0]?.interfaceClass === 0x02);
-    const cdcData = ifaces.find(
-      (i) =>
-        i.alternates[0]?.interfaceClass === 0x0a &&
-        i.alternates[0]?.endpoints.some((e) => e.direction === 'in') &&
-        i.alternates[0]?.endpoints.some((e) => e.direction === 'out')
-    );
+      // 1. 判斷晶片協定與尋找正確 Bulk In/Out 介面
+      const cdcCtrl = ifaces.find((i) => i.alternates[0]?.interfaceClass === 0x02);
+      const cdcData = ifaces.find(
+        (i) =>
+          i.alternates[0]?.interfaceClass === 0x0a &&
+          i.alternates[0]?.endpoints.some((e) => e.direction === 'in') &&
+          i.alternates[0]?.endpoints.some((e) => e.direction === 'out'),
+      );
 
-    if (cdcCtrl && cdcData) {
-      this.protocol = 'cdc';
-      this.controlIfaceNum = cdcCtrl.interfaceNumber;
-      this.dataIfaceNum = cdcData.interfaceNumber;
-      const alt = cdcData.alternates[0];
-      const epIn = alt.endpoints.find((e) => e.direction === 'in')!;
-      const epOut = alt.endpoints.find((e) => e.direction === 'out')!;
-      this.inEndpoint = epIn.endpointNumber;
-      this.outEndpoint = epOut.endpointNumber;
-      this.packetSize = epIn.packetSize || 64;
-    } else {
-      // 非標準 CDC（如 CH340 / CP2102 / Vendor Specific 0xFF）
-      this.protocol = vid === 0x1a86 ? 'ch34x' : vid === 0x10c4 ? 'cp210x' : 'vendor';
-      const dataIf =
-        ifaces.find(
+      if (cdcCtrl && cdcData) {
+        this.protocol = 'cdc';
+        this.controlIfaceNum = cdcCtrl.interfaceNumber;
+        this.dataIfaceNum = cdcData.interfaceNumber;
+        const alt = cdcData.alternates[0];
+        const epIn = alt.endpoints.find((e) => e.direction === 'in')!;
+        const epOut = alt.endpoints.find((e) => e.direction === 'out')!;
+        this.inEndpoint = epIn.endpointNumber;
+        this.outEndpoint = epOut.endpointNumber;
+        this.packetSize = epIn.packetSize || 64;
+      } else {
+        // 非標準 CDC（如 CH340 / CP2102 / Vendor Specific 0xFF）
+        this.protocol = vid === 0x1a86 ? 'ch34x' : vid === 0x10c4 ? 'cp210x' : 'vendor';
+        if (this.protocol === 'vendor') throw Error('尚未支援此 USB 轉接晶片');
+        const dataIf = ifaces.find(
           (i) =>
             i.alternates[0]?.interfaceClass !== 0x01 && // 避開 Audio
             i.alternates[0]?.interfaceClass !== 0x03 && // 避開 HID
             i.alternates[0]?.endpoints.some((e) => e.direction === 'in' && e.type === 'bulk') &&
-            i.alternates[0]?.endpoints.some((e) => e.direction === 'out' && e.type === 'bulk')
-        ) || ifaces[0];
-      if (!dataIf) {
-        throw new Error('找不到可用的 USB Bulk 傳輸介面。');
+            i.alternates[0]?.endpoints.some((e) => e.direction === 'out' && e.type === 'bulk'),
+        );
+        if (!dataIf) {
+          throw new Error('找不到可用的 USB Bulk 傳輸介面。');
+        }
+        this.controlIfaceNum = dataIf.interfaceNumber;
+        this.dataIfaceNum = dataIf.interfaceNumber;
+        const alt = dataIf.alternates[0];
+        const epIn = alt.endpoints.find((e) => e.direction === 'in');
+        const epOut = alt.endpoints.find((e) => e.direction === 'out');
+        if (!epIn || !epOut) {
+          throw new Error('該 USB 介面缺少 Bulk IN/OUT 端點。');
+        }
+        this.inEndpoint = epIn.endpointNumber;
+        this.outEndpoint = epOut.endpointNumber;
+        this.packetSize = epIn.packetSize || 64;
       }
-      this.controlIfaceNum = dataIf.interfaceNumber;
-      this.dataIfaceNum = dataIf.interfaceNumber;
-      const alt = dataIf.alternates[0];
-      const epIn = alt.endpoints.find((e) => e.direction === 'in');
-      const epOut = alt.endpoints.find((e) => e.direction === 'out');
-      if (!epIn || !epOut) {
-        throw new Error('該 USB 介面缺少 Bulk IN/OUT 端點。');
-      }
-      this.inEndpoint = epIn.endpointNumber;
-      this.outEndpoint = epOut.endpointNumber;
-      this.packetSize = epIn.packetSize || 64;
-    }
 
-    // 優先搶佔 Bulk IN/OUT 資料通道，避免 Android 核心佔用 Control Interface 導致失敗
-    await this.device.claimInterface(this.dataIfaceNum);
-    if (this.dataIfaceNum !== this.controlIfaceNum) {
-      try {
-        await this.device.claimInterface(this.controlIfaceNum);
-      } catch {
-        // 部分 Android 機型若已由核心佔用 CDC Control Interface 仍可透過資料介面嘗試通訊
+      // 優先搶佔 Bulk IN/OUT 資料通道，避免 Android 核心佔用 Control Interface 導致失敗
+      await this.device.claimInterface(this.dataIfaceNum);
+      if (this.dataIfaceNum !== this.controlIfaceNum) {
+        try {
+          await this.device.claimInterface(this.controlIfaceNum);
+        } catch {
+          // 仍可使用 no_reset 連線；自動重置時檢查控制請求是否成功。
+        }
       }
-    }
 
-    await this.initChip();
+      await this.initChip();
+    } catch (e) {
+      await this.close();
+      throw Error(
+        '無法開啟 OTG 介面，請關閉其他 USB 應用並重新插拔。若系統拒絕接管，請改用電腦。 ' + String(e),
+      );
+    }
   }
 
   private async initChip(): Promise<void> {
@@ -210,7 +225,7 @@ export class WebUsbSerialPort {
             value: 0x00,
             index: this.controlIfaceNum,
           },
-          buf
+          buf,
         );
       } catch {
         // ESP32-C3 原生 USB-Serial-JTAG 在部分 Android 裝置上會忽略 SET_LINE_CODING，容錯放行
@@ -233,7 +248,7 @@ export class WebUsbSerialPort {
           value: 0x0000,
           index: this.controlIfaceNum,
         },
-        baudBuf
+        baudBuf,
       );
     } else if (this.protocol === 'ch34x') {
       // CH340 基本初始化與波特率設定
@@ -260,17 +275,17 @@ export class WebUsbSerialPort {
 
     if (this.protocol === 'cdc' || this.protocol === 'vendor') {
       const val = (this.dtr ? 1 : 0) | (this.rts ? 2 : 0);
-      try {
-        await this.device.controlTransferOut({
+      const result = await this.device
+        .controlTransferOut({
           requestType: 'class',
           recipient: 'interface',
-          request: 0x22, // SET_CONTROL_LINE_STATE
+          request: 0x22,
           value: val,
           index: this.controlIfaceNum,
-        });
-      } catch {
-        // 若 Control Interface 未被 claim 時容錯放行
-      }
+        })
+        .catch(() => null);
+      if (result?.status !== 'ok')
+        throw Error('USB 控制介面無法重置。請依原廠說明進入下載模式，勾選略過自動重置。');
     } else if (this.protocol === 'cp210x') {
       const val = 0x0300 | (this.dtr ? 0x01 : 0) | (this.rts ? 0x02 : 0);
       await this.device.controlTransferOut({
@@ -306,9 +321,11 @@ export class WebUsbSerialPort {
 }
 
 export async function requestWebUsbSerialPort(allowAllDevices = false): Promise<WebUsbSerialPort> {
-  const navUsb = (navigator as unknown as {
-    usb?: { requestDevice: (opts: { filters: unknown[] }) => Promise<UsbDeviceLike> };
-  }).usb;
+  const navUsb = (
+    navigator as unknown as {
+      usb?: { requestDevice: (opts: { filters: unknown[] }) => Promise<UsbDeviceLike> };
+    }
+  ).usb;
   if (!navUsb) {
     throw new Error('目前瀏覽器不支援 WebUSB API。');
   }
@@ -320,9 +337,11 @@ export async function requestWebUsbSerialPort(allowAllDevices = false): Promise<
 
 /** 唯讀診斷工具：回報目前 OTG / USB 選取裝置的 VID:PID 與介面資訊 */
 export async function diagnoseWebUsbDevice(allowAllDevices = true): Promise<string[]> {
-  const navUsb = (navigator as unknown as {
-    usb?: { requestDevice: (opts: { filters: unknown[] }) => Promise<UsbDeviceLike> };
-  }).usb;
+  const navUsb = (
+    navigator as unknown as {
+      usb?: { requestDevice: (opts: { filters: unknown[] }) => Promise<UsbDeviceLike> };
+    }
+  ).usb;
   if (!navUsb) {
     return ['瀏覽器未暴露 navigator.usb（不支援 WebUSB）。'];
   }
@@ -344,12 +363,24 @@ export async function diagnoseWebUsbDevice(allowAllDevices = true): Promise<stri
     for (const iface of ifaces) {
       const alt = iface.alternates[0];
       lines.push(
-        `  介面 #${iface.interfaceNumber}：class=0x${alt.interfaceClass.toString(16)} subclass=0x${alt.interfaceSubclass.toString(16)} endpoints=${alt.endpoints.length}`
+        `  介面 #${iface.interfaceNumber}：class=0x${alt.interfaceClass.toString(16)} subclass=0x${alt.interfaceSubclass.toString(16)} endpoints=${alt.endpoints.length}`,
       );
     }
-    await device.close();
+    const target =
+      ifaces.find((i) => i.alternates[0]?.interfaceClass === 10) ??
+      ifaces.find((i) => i.alternates[0]?.endpoints.some((ep) => ep.type === 'bulk'));
+    if (!target) throw Error('找不到 USB 資料介面');
+    await device.claimInterface(target.interfaceNumber);
+    lines.push('資料介面可取得，尚未測試晶片握手');
+    const ctrl = ifaces.find((i) => i.alternates[0]?.interfaceClass === 2);
+    if (ctrl) {
+      await device.claimInterface(ctrl.interfaceNumber);
+      lines.push('控制介面可取得');
+    }
   } catch (err) {
     lines.push(`讀取介面細節時發生錯誤：${err instanceof Error ? err.message : String(err)}`);
+  } finally {
+    if (device.opened) await device.close().catch(() => undefined);
   }
   return lines;
 }

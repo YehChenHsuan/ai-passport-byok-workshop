@@ -48,9 +48,10 @@ export function bakeFont16Atlas(sourceCode: string): Uint8Array {
     ctx.clearRect(0, 0, 16, 16);
     ctx.fillStyle = '#ffffff';
     ctx.textBaseline = 'top';
-    ctx.font = cp < 0x80
-      ? 'bold 13px monospace'
-      : '14px "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif';
+    ctx.font =
+      cp < 0x80
+        ? 'bold 13px monospace'
+        : '14px "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif';
     ctx.fillText(ch, cp < 0x80 ? 1 : 0, 1);
 
     const img = ctx.getImageData(0, 0, 16, 16).data;

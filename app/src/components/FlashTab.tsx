@@ -1,5 +1,5 @@
 // ⚡ 刷機分頁：6 項硬性檢查 + Web Serial / Android 偵測 + esptool-js 燒錄
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Download, Search, Upload, Usb, XCircle } from 'lucide-react';
 import { inspectEsp32MergedBin } from '../lib/esp32Binary';
 import { detectFlashEnvironment, flashMergedBinViaSerial, runDeviceDiagnostic } from '../lib/flasher';
@@ -12,26 +12,30 @@ interface FlashTabProps {
   onSelectFlashId: (id: string) => void;
 }
 
-export const FlashTab: React.FC<FlashTabProps> = ({
-  projects,
-  selectedFlashId,
-  onSelectFlashId,
-}) => {
+export const FlashTab: React.FC<FlashTabProps> = ({ projects, selectedFlashId, onSelectFlashId }) => {
   const [activeBuffer, setActiveBuffer] = useState<ArrayBuffer | null>(null);
   const [activeFileName, setActiveFileName] = useState('firmware.bin');
   const [inspection, setInspection] = useState<BinaryInspectionResult | null>(null);
   const [nvsConfirmed, setNvsConfirmed] = useState(false);
-  const [allowAllUsb, setAllowAllUsb] = useState(true);
+  const [allowAllUsb, setAllowAllUsb] = useState(false);
+  const [baud, setBaud] = useState(/Android/i.test(navigator.userAgent) ? 115200 : 460800);
+  const [manualBoot, setManualBoot] = useState(false);
+  const [preferUsb, setPreferUsb] = useState(false);
   const [hwVerified, setHwVerified] = useState<{ chipName: string; flashSizeMB: number } | null>(null);
   const [isFlashing, setIsFlashing] = useState(false);
   const [progress, setProgress] = useState(0);
   const [logs, setLogs] = useState<string[]>([]);
 
+  const version = useRef(0);
   const env = detectFlashEnvironment();
 
   useEffect(() => {
     let cancelled = false;
+    if (selectedFlashId !== '__custom_file__') version.current++;
     const loadSelected = async () => {
+      setActiveBuffer(null);
+      setInspection(null);
+      setNvsConfirmed(false);
       setHwVerified(null);
       setProgress(0);
       setLogs([]);
@@ -57,6 +61,10 @@ export const FlashTab: React.FC<FlashTabProps> = ({
         setActiveBuffer(proj.firmwareBin);
         setActiveFileName(`${proj.title}.bin`);
         const res = await inspectEsp32MergedBin(proj.firmwareBin, proj.sha256);
+        if (!proj.isOfficialTemplate && proj.firmwareBin.byteLength <= 0x200000) {
+          res.valid = false;
+          res.errors.push('舊版作品，請先在 AI 製作頁升級實機底座');
+        }
         if (!cancelled) setInspection(res);
       }
     };
@@ -72,14 +80,23 @@ export const FlashTab: React.FC<FlashTabProps> = ({
   const handleLocalBinUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const buf = await file.arrayBuffer();
+    const ticket = ++version.current;
+    e.target.value = '';
     onSelectFlashId('__custom_file__');
+    setActiveBuffer(null);
+    setInspection(null);
+    setNvsConfirmed(false);
+    if (file.size > 8388608) {
+      setLogs(['映像超出 8 MB']);
+      return;
+    }
+    const buf = await file.arrayBuffer();
+    if (ticket !== version.current) return;
     setActiveBuffer(buf);
     setActiveFileName(file.name);
     setHwVerified(null);
     const res = await inspectEsp32MergedBin(buf);
-    setInspection(res);
-    e.target.value = '';
+    if (ticket === version.current) setInspection(res);
   };
 
   const handleFlash = async () => {
@@ -93,6 +110,9 @@ export const FlashTab: React.FC<FlashTabProps> = ({
         onProgress: (pct) => setProgress(pct),
         onHardwareVerified: (info) => setHwVerified(info),
         allowAllUsbDevices: allowAllUsb,
+        baud,
+        manualBoot,
+        preferUsb,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -113,7 +133,9 @@ export const FlashTab: React.FC<FlashTabProps> = ({
     URL.revokeObjectURL(url);
   };
 
-  const canStartFlash = Boolean(env.canFlash && activeBuffer && inspection?.valid && nvsConfirmed && !isFlashing);
+  const canStartFlash = Boolean(
+    env.canFlash && activeBuffer && inspection?.valid && nvsConfirmed && !isFlashing,
+  );
 
   return (
     <>
@@ -121,6 +143,7 @@ export const FlashTab: React.FC<FlashTabProps> = ({
         <div className="card-title">⚡ 1. 選擇要燒錄的 merged .bin</div>
 
         <select
+          disabled={isFlashing}
           className="select"
           value={selectedFlashId}
           onChange={(e) => onSelectFlashId(e.target.value)}
@@ -149,7 +172,13 @@ export const FlashTab: React.FC<FlashTabProps> = ({
         <div style={{ display: 'flex', gap: 8 }}>
           <label className="btn btn-sm" style={{ flex: 1 }}>
             <Upload size={15} /> 從裝置選取 .bin
-            <input type="file" accept=".bin" style={{ display: 'none' }} onChange={handleLocalBinUpload} />
+            <input
+              disabled={isFlashing}
+              type="file"
+              accept=".bin"
+              style={{ display: 'none' }}
+              onChange={handleLocalBinUpload}
+            />
           </label>
           <button type="button" className="btn btn-sm" disabled={!activeBuffer} onClick={handleDownload}>
             <Download size={15} /> 下載 .bin
@@ -171,11 +200,21 @@ export const FlashTab: React.FC<FlashTabProps> = ({
         {inspection && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 13 }}>
             <CheckRow
-              ok={inspection.bootloaderMagicOk && inspection.bootloaderChipId === 0x0005 && inspection.appMagicOk && inspection.appChipId === 0x0005}
+              ok={
+                inspection.bootloaderMagicOk &&
+                inspection.bootloaderChipId === 0x0005 &&
+                inspection.appMagicOk &&
+                inspection.appChipId === 0x0005
+              }
               label="1. 檔案格式：Bootloader / App Magic (0xE9) 與 Chip ID = ESP32-C3 (0x0005)"
             />
             <CheckRow
-              ok={inspection.partitionTableMagicOk && inspection.hasAppAt0x10000 && !inspection.partitionsOverlap && inspection.within8MB}
+              ok={
+                inspection.partitionTableMagicOk &&
+                inspection.hasAppAt0x10000 &&
+                !inspection.partitionsOverlap &&
+                inspection.within8MB
+              }
               label={`2. 分割區配置：@0x8000 表有效、App @0x10000、無重疊、≤ 8MB (${(inspection.totalBytes / 1024).toFixed(1)} KB)`}
             />
             <CheckRow
@@ -220,7 +259,8 @@ export const FlashTab: React.FC<FlashTabProps> = ({
             style={{ marginTop: 3, width: 18, height: 18 }}
           />
           <span>
-            <strong>6. NVS 清除警告：</strong>我了解從 <code>0x0</code> 燒錄 merged <code>.bin</code> 可能重置 AI Passport 內原有的 NVS 保存資料（最高分、收藏等）。
+            <strong>6. NVS 清除警告：</strong>我了解從 <code>0x0</code> 燒錄 merged <code>.bin</code> 可能重置
+            AI Passport 內原有的 NVS 保存資料（最高分、收藏等）。
           </span>
         </label>
       </div>
@@ -239,24 +279,61 @@ export const FlashTab: React.FC<FlashTabProps> = ({
           }}
         >
           <div>
-            <strong>⚠️ 連線前必看：</strong>請先按 AI Passport 電源鍵（長按 0.5 秒開機）或功能鍵讓<strong>螢幕保持亮起</strong>（休眠時會關閉 USB，電腦與手機都會找不到裝置）。
+            <strong>⚠️ 連線前必看：</strong>請先按 AI Passport 電源鍵（長按 0.5 秒開機）或功能鍵讓
+            <strong>螢幕保持亮起</strong>（休眠時會關閉 USB，電腦與手機都會找不到裝置）。
           </div>
           <div style={{ marginTop: 6, color: '#bae6fd' }}>
             <strong>📱 若電腦找得到、手機 OTG 卻找不到裝置：</strong>
-            <br />1. 請勿直接用「雙頭 Type-C 線」（手機常不啟動 OTG 供電），請改用 <strong>「Type-C 轉 USB-A 母頭 OTG 轉接頭」＋「電腦剛才成功的那條線」</strong>。
-            <br />2. 部分 Android 手機（OPPO / Vivo / 小米等）須先至手機「設定 → 搜尋 OTG → 開啟 OTG 連接」。
+            <br />
+            1. 請勿直接用「雙頭 Type-C 線」（手機常不啟動 OTG 供電），請改用{' '}
+            <strong>「Type-C 轉 USB-A 母頭 OTG 轉接頭」＋「電腦剛才成功的那條線」</strong>。
+            <br />
+            2. 部分 Android 手機（OPPO / Vivo / 小米等）須先至手機「設定 → 搜尋 OTG → 開啟 OTG 連接」。
           </div>
         </div>
 
         <div className="muted-text">{env.guideText}</div>
 
-        {env.isAndroid && !env.hasWebSerial && env.hasWebUsb && (
-          <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: '#cbd5e1', cursor: 'pointer' }}>
-            <input
-              type="checkbox"
-              checked={allowAllUsb}
-              onChange={(e) => setAllowAllUsb(e.target.checked)}
-            />
+        {env.hasWebSerial && !preferUsb && (
+          <label>
+            序列速率
+            <select
+              className="select"
+              disabled={isFlashing}
+              value={baud}
+              onChange={(e) => setBaud(Number(e.target.value))}
+            >
+              {[115200, 230400, 460800].map((n) => (
+                <option key={n}>{n}</option>
+              ))}
+            </select>
+            連線不穩請選 115200。寫入中斷請重選同一映像，重新完整燒錄。
+          </label>
+        )}
+        {env.canFlash && (
+          <label>
+            <input type="checkbox" checked={manualBoot} onChange={(e) => setManualBoot(e.target.checked)} />
+            已進入下載模式，略過自動重置
+          </label>
+        )}
+        {env.isAndroid && env.hasWebSerial && env.hasWebUsb && (
+          <label>
+            <input type="checkbox" checked={preferUsb} onChange={(e) => setPreferUsb(e.target.checked)} />
+            改用 WebUSB OTG
+          </label>
+        )}
+        {env.isAndroid && (!env.hasWebSerial || preferUsb) && env.hasWebUsb && (
+          <label
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              fontSize: 12,
+              color: '#cbd5e1',
+              cursor: 'pointer',
+            }}
+          >
+            <input type="checkbox" checked={allowAllUsb} onChange={(e) => setAllowAllUsb(e.target.checked)} />
             <span>顯示全部 OTG USB 裝置（若預設清單找不到裝置時勾選）</span>
           </label>
         )}
@@ -269,9 +346,12 @@ export const FlashTab: React.FC<FlashTabProps> = ({
             onClick={async () => {
               setLogs(['開始 USB / OTG 硬體偵測...']);
               try {
-                await runDeviceDiagnostic((m) => setLogs((prev) => [...prev, m]), allowAllUsb || true);
+                await runDeviceDiagnostic((m) => setLogs((prev) => [...prev, m]), allowAllUsb, preferUsb);
               } catch (err) {
-                setLogs((prev) => [...prev, `❌ 偵測取消或失敗：${err instanceof Error ? err.message : String(err)}`]);
+                setLogs((prev) => [
+                  ...prev,
+                  `❌ 偵測取消或失敗：${err instanceof Error ? err.message : String(err)}`,
+                ]);
               }
             }}
           >
@@ -279,22 +359,52 @@ export const FlashTab: React.FC<FlashTabProps> = ({
           </button>
         </div>
 
-        <button
-          type="button"
-          className="btn btn-primary"
-          disabled={!canStartFlash}
-          onClick={handleFlash}
-        >
+        <button type="button" className="btn btn-primary" disabled={!canStartFlash} onClick={handleFlash}>
           <Usb size={18} />
           {isFlashing ? `燒錄中 ${progress}%...` : '連接實體 AI Passport 並從 0x0 燒錄'}
         </button>
 
         {isFlashing && (
-          <div style={{ width: '100%', height: 8, background: '#0d1322', borderRadius: 99, overflow: 'hidden' }}>
-            <div style={{ width: `${progress}%`, height: '100%', background: '#38bdf8', transition: 'width 0.15s' }} />
+          <div
+            style={{ width: '100%', height: 8, background: '#0d1322', borderRadius: 99, overflow: 'hidden' }}
+          >
+            <div
+              style={{
+                width: `${progress}%`,
+                height: '100%',
+                background: '#38bdf8',
+                transition: 'width 0.15s',
+              }}
+            />
           </div>
         )}
 
+        {logs.length > 0 && (
+          <button
+            className="btn btn-sm"
+            onClick={() => {
+              const report = {
+                time: new Date().toISOString(),
+                browser: navigator.userAgent,
+                env,
+                baud,
+                manualBoot,
+                preferUsb,
+                sha256: inspection?.sha256,
+                logs,
+              };
+              const a = document.createElement('a');
+              a.download = 'passport-usb.json';
+              a.href = URL.createObjectURL(
+                new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }),
+              );
+              a.click();
+              setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+            }}
+          >
+            下載 USB 診斷報告
+          </button>
+        )}
         {logs.length > 0 && <pre className="code-box">{logs.join('\n')}</pre>}
       </div>
     </>
