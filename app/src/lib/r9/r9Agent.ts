@@ -28,6 +28,39 @@ export interface R9VerifyResult {
   preview?: ImageData;
 }
 
+/** R9.38：限制圖庫精靈光柵尺寸於 12~18（預設 16），避免 24x24 矩陣過度膨脹導致單次工具參數截斷 */
+export function clampSpriteSize(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return 16;
+  return Math.min(18, Math.max(12, Math.round(raw)));
+}
+
+/** R9.38：當模型輸出的工具參數 JSON 截斷或跳脫錯誤時，提供可執行的拆檔與精簡指引 */
+export function buildJsonParseErrorHint(
+  toolName: string,
+  rawArgs: string,
+  err: unknown,
+  consecutiveErrors: number,
+): string {
+  const msg = err instanceof Error ? err.message : String(err);
+  const trimmed = rawArgs.trim();
+  const looksTruncated = !trimmed.endsWith('}') || /unterminated|unexpected end/i.test(msg);
+  const reason = looksTruncated
+    ? `參數 JSON 疑似因輸出過長而截斷（長度 ${rawArgs.length} 字元，錯誤：${msg}）`
+    : `參數 JSON 格式錯誤（${msg}）`;
+  const streakNote = consecutiveErrors >= 2 ? `（已連續發生 ${consecutiveErrors} 次 JSON 失敗，請務必改變寫法）` : '';
+
+  if (toolName === 'batch_write') {
+    return (
+      `${reason}${streakNote}。請立即改用 write_file 逐檔寫入（先 state.py、再 ui.py、最後 main.py），` +
+      `切勿再將多檔塞入同一次 batch_write！若單檔仍過長，請精簡資料筆數（例如題庫／籤詩改為 6~8 筆短句）並移除冗長註解，確保 JSON 完整閉合。`
+    );
+  }
+  return (
+    `${reason}${streakNote}。請縮短單次寫入內容（資料表精簡為 6~8 筆短句、移除冗長註解，或拆成 write_file + edit_file 增量補齊），` +
+    `並檢查字串雙引號與換行跳脫後重試。`
+  );
+}
+
 export interface R9AgentOptions {
   config: ByokConfig;
   apiKey: string;
@@ -81,8 +114,8 @@ export function buildWorkspaceOutline(files: Sources): string {
     });
     out.push(
       `- ${name} (${lines.length} 行)` +
-        (vars.length ? ` | 變數: ${vars.join(', ')}` : '') +
-        (funcs.length ? ` | 函式: ${funcs.join('; ')}` : ''),
+      (vars.length ? ` | 變數: ${vars.join(', ')}` : '') +
+      (funcs.length ? ` | 函式: ${funcs.join('; ')}` : ''),
     );
   }
   return out.join('\n');
@@ -169,12 +202,12 @@ const R9_TOOLS = [
     type: 'function',
     function: {
       name: 'use_asset',
-      description: '將單一素材 ID 光柵化為 screen.sprite_map Python 片段。',
+      description: '將單一素材 ID 光柵化為 screen.sprite_map Python 片段。預設 size=16（建議 12~18，上限 18；繪製時用 scale=2 即可清晰顯示，避免程式碼過長截斷 JSON）。',
       parameters: {
         type: 'object',
         properties: {
           id: { type: 'string' },
-          size: { type: 'number' },
+          size: { type: 'number', description: '建議 12~18（預設 16，上限 18）' },
         },
         required: ['id'],
       },
@@ -184,7 +217,7 @@ const R9_TOOLS = [
     type: 'function',
     function: {
       name: 'use_assets',
-      description: '批次光柵化 2~4 個素材 ID 為 screen.sprite_map Python 片段。',
+      description: '批次光柵化 1~3 個素材 ID 為 screen.sprite_map Python 片段。預設 size=16（建議 12~18，上限 18；繪製時用 scale=2 即可清晰顯示，避免程式碼過長截斷 JSON）。',
       parameters: {
         type: 'object',
         properties: {
@@ -194,7 +227,7 @@ const R9_TOOLS = [
               type: 'object',
               properties: {
                 id: { type: 'string' },
-                size: { type: 'number' },
+                size: { type: 'number', description: '建議 12~18（預設 16，上限 18）' },
               },
               required: ['id'],
             },
@@ -453,6 +486,7 @@ export async function runR9CodingAgent(opts: R9AgentOptions): Promise<R9AgentRes
   let usedAssetCatalog = false;
   let apiTurns = 0;
   let makeSpriteCount = 0;
+  let batchWriteCount = 0;
 
   const preset = PROVIDER_PRESETS.find((p) => p.id === config.provider);
   const supportsVision = Boolean(preset?.supportsVision);
@@ -475,7 +509,7 @@ export async function runR9CodingAgent(opts: R9AgentOptions): Promise<R9AgentRes
   const r9Instruction = `
 【R9.27 平行加速工作環境規範】
 支援**單輪平行呼叫多個工具**以省 Token 並加快收斂：
-1. 第 1 輪可同時呼叫 update_plan + 1 個 read_example + use_assets（直接從使用者訊息中的「預先檢索圖庫候選素材」選取 ID，免再 search_asset）。
+1. 第 1 輪務必同時呼叫 update_plan + 1 個 read_example + **use_assets**（直接從使用者訊息中的「預先檢索圖庫候選素材」挑選 1~2 個最貼合主題的 ID，即使是工具/測驗類也請選用圖示或吉祥物精靈以提升視覺質感）。
 2. 第 2 輪優先使用 **batch_write**（並帶入 verify=true, title, summary）一次寫入 state.py 與 ui.py 並同步完成 WASM 試跑與視覺 QA；注意背景圓盤必先於精靈/文字繪製，禁止在 y=225..245 放字。
 3. 若第 2 輪已帶 verify=true 且通過，第 3 輪即可直接呼叫 finish_task 交付；若僅有少數 Lint/WASM 錯誤，請用 **batch_edit(..., verify=true)** 局部修補，勿整檔重寫 batch_write。
 
@@ -491,7 +525,7 @@ ${exampleMenu}
   try {
     const cleanPrompt = prompt.split('以下為測試診斷')[0];
     const entityRx =
-      /(太空|貓咪|貓|小貓|狗|兔|鳥|魚|龍|史萊姆|勇士|英雄|騎士|隕石|火球|怪物|木魚|蓮花|番茄|時鐘|寶箱|地牢|汽車|火箭|飛船|星星|愛心|金幣|[a-zA-Z]{3,})/g;
+      /(水|喝水|咖啡|茶|杯|太空|貓咪|貓|小貓|狗|兔|鳥|魚|龍|史萊姆|勇士|英雄|騎士|潛水艇|船|海怪|水雷|隕石|火球|怪物|木魚|蓮花|番茄|時鐘|呼吸|冥想|心算|數學|單字|書|神社|籤|幸運|寶箱|地牢|汽車|火箭|飛船|星星|愛心|金幣|花|樹|磚塊|球|[a-zA-Z]{3,})/g;
     const rawEntities = Array.from(new Set(cleanPrompt.match(entityRx) ?? [])).slice(0, 4);
     const seenIds = new Set<string>();
     const balanced: Awaited<ReturnType<typeof searchAssets>> = [];
@@ -552,6 +586,7 @@ ${exampleMenu}
 
   const url = buildChatCompletionsUrl(config.baseUrl);
   let finishedResult: R9AgentResult | null = null;
+  let consecutiveJsonErrors = 0;
 
   for (let turn = 1; turn <= maxSteps; turn++) {
     apiTurns = turn;
@@ -732,13 +767,25 @@ ${exampleMenu}
       const stepId = `r9-turn-${turn}-${tc.id}`;
       const t0 = Date.now();
 
+      const rawArgs = tc.function.arguments ?? '';
       let args: Record<string, unknown> = {};
       try {
-        args = tc.function.arguments ? JSON.parse(tc.function.arguments) : {};
+        args = rawArgs ? JSON.parse(rawArgs) : {};
+        consecutiveJsonErrors = 0;
       } catch (err) {
-        const errMsg = `參數 JSON 解析失敗：${err instanceof Error ? err.message : String(err)}`;
-        pushStep({ id: stepId, step: turn, tool: toolName, summary: '參數格式錯誤', status: 'error', durationMs: Date.now() - t0, detail: errMsg });
-        messages.push({ role: 'tool', tool_call_id: tc.id, content: errMsg, _toolName: toolName, _turn: turn });
+        consecutiveJsonErrors += 1;
+        const hint = buildJsonParseErrorHint(toolName, rawArgs, err, consecutiveJsonErrors);
+        guardrail.recordResult(toolName, rawArgs.slice(0, 120), false);
+        pushStep({
+          id: stepId,
+          step: turn,
+          tool: toolName,
+          summary: '參數格式錯誤（已提示縮短／拆檔）',
+          status: 'error',
+          durationMs: Date.now() - t0,
+          detail: hint,
+        });
+        messages.push({ role: 'tool', tool_call_id: tc.id, content: hint, _toolName: toolName, _turn: turn });
         continue;
       }
 
@@ -824,7 +871,7 @@ ${exampleMenu}
           stepSummary = `搜尋素材「${query}」命中 ${hits.length} 筆`;
         } else if (toolName === 'use_asset') {
           const id = String(args.id ?? '');
-          const size = typeof args.size === 'number' ? args.size : 16;
+          const size = clampSpriteSize(args.size);
           let spr: Awaited<ReturnType<typeof renderAssetToSprite>>;
           try {
             spr = await renderAssetToSprite(id, size);
@@ -846,7 +893,7 @@ ${exampleMenu}
               ? args.ids
               : [];
           const items = rawList.slice(0, 6);
-          const defaultSize = typeof args.size === 'number' ? args.size : 16;
+          const defaultSize = clampSpriteSize(args.size);
           if (!items.length) {
             toolOk = false;
             toolResultText = 'use_assets 失敗：請提供 items: [{id, size}] 或 ids: ["id1", "id2"]。';
@@ -862,7 +909,7 @@ ${exampleMenu}
               if (!id) continue;
               const itemSize =
                 rawItem && typeof rawItem === 'object' && typeof (rawItem as { size?: unknown }).size === 'number'
-                  ? ((rawItem as { size: number }).size)
+                  ? clampSpriteSize((rawItem as { size: number }).size)
                   : defaultSize;
               let spr: Awaited<ReturnType<typeof renderAssetToSprite>> | null = null;
               try {
@@ -1042,68 +1089,81 @@ ${exampleMenu}
             }
           }
         } else if (toolName === 'batch_write') {
-          // R9.17：相容物件 {files:{...}}、陣列 {files:[{file,content}]} 與頂層省略 files 鍵 { 'state.py': ... }
-          let filesObj: Record<string, unknown> = {};
-          if (Array.isArray(args.files)) {
-            for (const row of args.files) {
-              if (row && typeof row === 'object') {
-                const r = row as Record<string, unknown>;
-                const k = String(r.file ?? r.path ?? r.name ?? '');
-                if (k && typeof r.content === 'string') filesObj[k] = r.content;
+          if (batchWriteCount >= 2) {
+            toolOk = false;
+            toolResultText =
+              '護欄攔截：你已使用過 2 次 batch_write，檔案已在工作區中！請改用 batch_edit(..., verify=true) 局部修補錯誤處，勿再整檔重寫。';
+            stepSummary = '攔截整檔重寫（請改用 batch_edit）';
+          } else {
+            // R9.17：相容物件 {files:{...}}、陣列 {files:[{file,content}]} 與頂層省略 files 鍵 { 'state.py': ... }
+            let filesObj: Record<string, unknown> = {};
+            if (Array.isArray(args.files)) {
+              for (const row of args.files) {
+                if (row && typeof row === 'object') {
+                  const r = row as Record<string, unknown>;
+                  const k = String(r.file ?? r.path ?? r.name ?? '');
+                  if (k && typeof r.content === 'string') filesObj[k] = r.content;
+                }
+              }
+            } else if (args.files && typeof args.files === 'object') {
+              filesObj = args.files as Record<string, unknown>;
+            } else {
+              for (const k of ['state.py', 'ui.py', 'input_handler.py', 'main.py']) {
+                if (typeof args[k] === 'string') filesObj[k] = args[k];
               }
             }
-          } else if (args.files && typeof args.files === 'object') {
-            filesObj = args.files as Record<string, unknown>;
-          } else {
-            for (const k of ['state.py', 'ui.py', 'input_handler.py', 'main.py']) {
-              if (typeof args[k] === 'string') filesObj[k] = args[k];
-            }
-          }
-          const entries = Object.entries(filesObj).filter(([k, v]) => isValidFile(k) && typeof v === 'string' && v.trim());
-          if (!entries.length) {
-            toolOk = false;
-            toolResultText = 'batch_write 失敗：請提供至少一個有效模組（state.py / ui.py / input_handler.py / main.py）與非空內容。';
-            stepSummary = '批次寫入失敗';
-          } else {
-            editTotal += entries.length;
-            editSuccess += entries.length;
-            const diffs: FileDiffSummary[] = [];
-            for (const [k, rawVal] of entries) {
-              const fileKey = k as keyof Sources;
-              const prevText = staged[fileKey];
-              const repaired = autoRepairTrivialTypos(normalizeModules({ [fileKey]: String(rawVal) })[fileKey] ?? String(rawVal));
-              const normalized = repaired.code;
-              staged = { ...staged, [fileKey]: normalized };
-              const dLines = computeLineDiff(prevText, normalized);
-              diffs.push({
-                file: fileKey,
-                added: dLines.filter((d) => d.type === 'add').length,
-                removed: dLines.filter((d) => d.type === 'del').length,
-                lines: dLines,
-              });
-            }
-            verifiedHash = null;
-            visualPassedHash = null;
-            stepDiff = diffs;
-            const lints = lintWorkspace(staged, prompt);
-            const errLints = lints.filter((l) => l.level === 'error');
-            const lintNote = lints.length
-              ? '\n[即時 Lint 提醒] ' + lints.map((l) => `${l.file}: ${l.message}`).join('；')
-              : args.verify === true
-                ? ''
-                : '（靜態 Lint 通過，無錯誤。請立即呼叫 run_verify 進行實跑驗收，勿重複呼叫 batch_write。）';
-            toolResultText = `已批次寫入 ${entries.map(([k]) => k).join(', ')}。${lintNote}`;
-            stepSummary = `批次寫入 ${entries.length} 檔`;
-            if (args.verify === true) {
-              if (errLints.length > 0) {
-                toolOk = false;
-                toolResultText += '\n[略過 WASM：請先修正上述 Lint 錯誤]';
-                stepSummary += '（Lint 未過）';
-              } else {
-                const v = await runVerifyAndQa(args.title, args.summary, turn, stepId, toolName);
-                toolOk = v.ok;
-                toolResultText += `\n\n${v.text}`;
-                stepSummary = `寫入 ${entries.length} 檔 → ${v.summary}`;
+            const entries = Object.entries(filesObj).filter(([k, v]) => isValidFile(k) && typeof v === 'string' && v.trim());
+            if (!entries.length) {
+              toolOk = false;
+              toolResultText = 'batch_write 失敗：請提供至少一個有效模組（state.py / ui.py / input_handler.py / main.py）與非空內容。';
+              stepSummary = '批次寫入失敗';
+            } else {
+              batchWriteCount++;
+              editTotal += entries.length;
+              editSuccess += entries.length;
+              const diffs: FileDiffSummary[] = [];
+              for (const [k, rawVal] of entries) {
+                const fileKey = k as keyof Sources;
+                const prevText = staged[fileKey];
+                const repaired = autoRepairTrivialTypos(normalizeModules({ [fileKey]: String(rawVal) })[fileKey] ?? String(rawVal));
+                const normalized = repaired.code;
+                staged = { ...staged, [fileKey]: normalized };
+                const dLines = computeLineDiff(prevText, normalized);
+                diffs.push({
+                  file: fileKey,
+                  added: dLines.filter((d) => d.type === 'add').length,
+                  removed: dLines.filter((d) => d.type === 'del').length,
+                  lines: dLines,
+                });
+              }
+              verifiedHash = null;
+              visualPassedHash = null;
+              stepDiff = diffs;
+              const lints = lintWorkspace(staged, prompt);
+              const errLints = lints.filter((l) => l.level === 'error');
+              const lintNote = lints.length
+                ? '\n[即時 Lint 提醒] ' + lints.map((l) => `${l.file}: ${l.message}`).join('；')
+                : args.verify === true
+                  ? ''
+                  : '（靜態 Lint 通過，無錯誤。請立即呼叫 run_verify 進行實跑驗收，勿重複呼叫 batch_write。）';
+              toolResultText = `已批次寫入 ${entries.map(([k]) => k).join(', ')}。${lintNote}`;
+              stepSummary = `批次寫入 ${entries.length} 檔`;
+              if (args.verify === true) {
+                if (errLints.length > 0) {
+                  toolOk = false;
+                  toolResultText +=
+                    '\n【檔案已寫入工作區】請勿再次呼叫 batch_write 整檔重寫！請僅針對上述 Lint 錯誤呼叫 batch_edit(..., verify=true) 局部修補。';
+                  stepSummary += '（Lint 未過）';
+                } else {
+                  const v = await runVerifyAndQa(args.title, args.summary, turn, stepId, toolName);
+                  toolOk = v.ok;
+                  toolResultText += `\n\n${v.text}`;
+                  if (!v.ok) {
+                    toolResultText +=
+                      '\n【檔案已寫入工作區】請勿再次呼叫 batch_write 整檔重寫！請針對上述問題呼叫 batch_edit(..., verify=true) 局部修補。';
+                  }
+                  stepSummary = `寫入 ${entries.length} 檔 → ${v.summary}`;
+                }
               }
             }
           }

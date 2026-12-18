@@ -881,6 +881,37 @@ try {
 } finally {
   globalThis.fetch = origFetch;
 }
+
+// R9.37 test: 3rd batch_write is blocked & redirected to batch_edit
+let r937Turn = 0;
+const r937Mocks = [
+  { tool_calls: [{ id: 'bw1', function: { name: 'batch_write', arguments: JSON.stringify({ files: { 'state.py': "scene='title'\ndef update(e):\n    global scene\n    if e=='ok': scene='play'\n    elif e=='up': scene='play'" } }) } }] },
+  { tool_calls: [{ id: 'bw2', function: { name: 'batch_write', arguments: JSON.stringify({ files: { 'ui.py': "def draw():\n    screen.clear(0)\n    screen.flush()" } }) } }] },
+  { tool_calls: [{ id: 'bw3', function: { name: 'batch_write', arguments: JSON.stringify({ files: { 'ui.py': "def draw():\n    screen.clear(1)\n    screen.flush()" } }) } }] },
+  { tool_calls: [{ id: 'bw4', function: { name: 'run_verify', arguments: JSON.stringify({ title: 'R9.37', summary: 'Guard' }) } }] },
+  { tool_calls: [{ id: 'bw5', function: { name: 'finish_task', arguments: JSON.stringify({ title: 'R9.37', category: 'game', summary: 'Guard' }) } }] },
+];
+globalThis.fetch = async (url) => {
+  if (!String(url).includes('chat/completions')) return new Response('not found', { status: 404 });
+  const choiceMsg = r937Mocks[r937Turn++] ?? r937Mocks[r937Mocks.length - 1];
+  return new Response(JSON.stringify({ choices: [{ message: choiceMsg }], usage: { prompt_tokens: 5, completion_tokens: 5 } }), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  });
+};
+try {
+  const r937Out = await api.runR9CodingAgent({
+    config: { provider: 'deepseek', baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat', rememberKey: false },
+    apiKey: 'sk-r937',
+    prompt: '測試 batch_write 上限護欄',
+    category: 'game',
+    verifyWorkspace: async (files) => ({ ok: true, report: 'PASS', packed: await api.packRoute1BMergedBin(base, api.link(files), {}), preview: { width: 480, height: 320, data: richData } }),
+  });
+  assert.ok(r937Out.steps.some((s) => s.tool === 'batch_write' && s.status === 'error' && s.summary.includes('攔截整檔重寫')));
+  console.log('R9.37 batch_write-to-batch_edit guard passed');
+} finally {
+  globalThis.fetch = origFetch;
+}
 } finally {
   globalThis.fetch = origFetch;
 }
@@ -899,3 +930,25 @@ const compacted = api.compactMessages(
 assert.match(compacted[0].content, /draw_cat_sit/);
 assert.ok(compacted[0].content.length < 100);
 console.log('R9.4/R9.6 pythonLint, Desktop Parity Scorer, and 8-turn compaction passed');
+
+// R9.38：精靈尺寸限制與截斷 JSON 修復提示
+assert.equal(api.clampSpriteSize(24), 18);
+assert.equal(api.clampSpriteSize(8), 12);
+assert.equal(api.clampSpriteSize(undefined), 16);
+assert.equal(api.clampSpriteSize(15.6), 16);
+const batchTruncHint = api.buildJsonParseErrorHint(
+  'batch_write',
+  '{"files":{"ui.py":"print(1',
+  new SyntaxError('Unterminated string in JSON'),
+  2,
+);
+assert.match(batchTruncHint, /write_file 逐檔寫入/);
+assert.match(batchTruncHint, /連續發生 2 次/);
+const writeTruncHint = api.buildJsonParseErrorHint(
+  'write_file',
+  '{"path":"ui.py","content":"x',
+  new SyntaxError('Unexpected end of JSON input'),
+  1,
+);
+assert.match(writeTruncHint, /縮短單次寫入內容/);
+console.log('R9.38 sprite size clamp and JSON truncation hint passed');
