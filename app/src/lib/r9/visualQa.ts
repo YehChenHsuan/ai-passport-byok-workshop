@@ -10,6 +10,8 @@ export interface VisualQaReport {
   contrastScore: number;
   frameDiffRatio: number;
   stageTooEmpty: boolean;
+  hasSprites?: boolean;
+  hudVisible?: boolean;
   failures: string[];
   summary: string;
 }
@@ -100,11 +102,26 @@ export function evaluateVisualQa(image: ImageData | undefined, files?: Sources):
     failures.push('按鍵/時間推進後多幀畫面幾乎無變化（可能按鍵無反應或畫面靜止卡死）');
   }
 
-  // 若提供工作區原始碼，額外驗證玩法狀態機可達性（避免純靜態選單或死鍵）
+  // R9.23：檢查頂欄 (y<40) 與底欄 (y>=250) 是否具備可讀像素層次
+  const topColors = new Set<number>();
+  const botColors = new Set<number>();
+  for (let y = 0; y < 320; y += 4) {
+    if (y >= 40 && y < 250) continue;
+    for (let x = 0; x < 240; x += 4) {
+      const off = (y * image.width + x) * 4;
+      const q = ((data[off] >> 4) << 8) | ((data[off + 1] >> 4) << 4) | (data[off + 2] >> 4);
+      if (y < 40) topColors.add(q);
+      else botColors.add(q);
+    }
+  }
+  const hudVisible = topColors.size > 1 && botColors.size > 1;
+  const hasSprites = files ? /screen\.sprite_map|gallery_art/.test(files['ui.py'] || '') : undefined;
+
+  // 若提供工作區原始碼，額外驗證玩法/工具狀態機可達性（避免純靜態選單或死鍵）
   if (files) {
     const st = files['state.py'] || '';
     const ui = files['ui.py'] || '';
-    const hasMultiScene = /['"](play|game|run|result|over)['"]/.test(st);
+    const hasMultiScene = /['"](play|game|run|result|over|work|break|focus|timer|pause|done)['"]/.test(st);
     const keyMatches = (st.match(/['"](up|down|ok|back)['"]/g) ?? []).length;
     if (!hasMultiScene) {
       failures.push('state.py 缺少完整遊戲狀態切換（未見 play/result 等場景轉移）');
@@ -131,6 +148,8 @@ export function evaluateVisualQa(image: ImageData | undefined, files?: Sources):
   const summary =
     `${passed ? 'PASS' : 'FAIL'} (${score}/100) | 色數=${uniqueColors} | 單色佔比=${Math.round(blankRatio * 100)}% | 對比=${contrastScore}` +
     (frameCount >= 2 ? ` | 幀間變化=${(frameDiffRatio * 100).toFixed(1)}%` : '') +
+    ` | HUD=${hudVisible ? '清晰' : '偏淡'}` +
+    (hasSprites !== undefined ? ` | 精靈=${hasSprites ? '有' : '無'}` : '') +
     (failures.length ? ` | 問題：${failures.join('；')}` : '');
 
   return {
@@ -142,6 +161,8 @@ export function evaluateVisualQa(image: ImageData | undefined, files?: Sources):
     contrastScore,
     frameDiffRatio,
     stageTooEmpty,
+    hasSprites,
+    hudVisible,
     failures,
     summary,
   };

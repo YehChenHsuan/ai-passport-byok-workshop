@@ -111,6 +111,42 @@ export function applySmartEdit(source: string, before: string, after: string): S
     if (matches.length > 1) {
       return { ok: false, error: `容錯比對命中 ${matches.length} 處，請補上更多前後文。` };
     }
+
+    // R9.20：第 3 層縮排容錯比對（忽略前導空白差異，僅在唯一命中時自動對齊基底縮排套用）
+    const trimPatLines = normBefore.split('\n').map((l) => l.trim());
+    if (trimPatLines.some((l) => l.length > 0)) {
+      const indentMatches: number[] = [];
+      for (let i = 0; i <= srcLines.length - trimPatLines.length; i++) {
+        let allMatch = true;
+        for (let j = 0; j < trimPatLines.length; j++) {
+          if (srcLines[i + j].trim() !== trimPatLines[j]) {
+            allMatch = false;
+            break;
+          }
+        }
+        if (allMatch) indentMatches.push(i);
+      }
+      if (indentMatches.length === 1) {
+        const start = indentMatches[0];
+        const srcIndent = (srcLines[start].match(/^(\s*)/)?.[1] ?? '');
+        const patFirstRaw = normBefore.split('\n')[0] ?? '';
+        const patIndent = (patFirstRaw.match(/^(\s*)/)?.[1] ?? '');
+        const afterLines = normAfter.split('\n').map((line) => {
+          if (!line.trim()) return '';
+          if (line.startsWith(patIndent)) return srcIndent + line.slice(patIndent.length);
+          return srcIndent + line.trimStart();
+        });
+        const replaced = [
+          ...srcLines.slice(0, start),
+          ...afterLines,
+          ...srcLines.slice(start + trimPatLines.length),
+        ].join('\n');
+        return { ok: true, content: replaced, repaired: true };
+      }
+      if (indentMatches.length > 1) {
+        return { ok: false, error: `縮排容錯比對命中 ${indentMatches.length} 處，請補上更多前後文。` };
+      }
+    }
   }
 
   // R9.11：定位最相近的 12 行視窗，省去模型額外呼叫 read_file 的輪數

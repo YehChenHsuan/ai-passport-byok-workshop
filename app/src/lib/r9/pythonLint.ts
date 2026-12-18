@@ -13,7 +13,7 @@ export interface LintIssue {
  * 2. 偵測 state.py 函式內賦值卻漏列 global 的模組變數（防止 UnboundLocalError）
  * 3. 偵測 ui.py 在 y=225..245 繪製文字（容易被底欄色塊切半）
  */
-export function lintWorkspace(files: Sources): LintIssue[] {
+export function lintWorkspace(files: Sources, prompt?: string): LintIssue[] {
   const issues: LintIssue[] = [];
 
   for (const name of ['state.py', 'ui.py', 'input_handler.py'] as const) {
@@ -46,13 +46,21 @@ export function lintWorkspace(files: Sources): LintIssue[] {
 
   let inFunc = '';
   let funcGlobals = new Set<string>();
+  let funcLocals = new Set<string>();
   const missingGlobals = new Set<string>();
 
   for (const line of stateLines) {
-    const fnMatch = line.match(/^def\s+([a-zA-Z_]\w*)\s*\(/);
+    const fnMatch = line.match(/^def\s+([a-zA-Z_]\w*)\s*\(([^)]*)\)/);
     if (fnMatch) {
       inFunc = fnMatch[1];
       funcGlobals = new Set<string>();
+      funcLocals = new Set<string>();
+      // R9.19：函式參數不應誤判為缺少 global 的全域變數
+      fnMatch[2]
+        .split(',')
+        .map((p) => p.trim().split('=')[0].replace(/^\*+/, '').trim())
+        .filter(Boolean)
+        .forEach((p) => funcLocals.add(p));
       continue;
     }
     if (line.trim() && !/^[ \t]/.test(line)) {
@@ -66,10 +74,19 @@ export function lintWorkspace(files: Sources): LintIssue[] {
       gMatch[1].split(',').forEach((v) => funcGlobals.add(v.trim()));
       continue;
     }
+    const forMatch = line.match(/^\s+for\s+([a-zA-Z_][\w,\s]*)\s+in\b/);
+    if (forMatch) {
+      forMatch[1]
+        .split(',')
+        .map((v) => v.trim())
+        .filter(Boolean)
+        .forEach((v) => funcLocals.add(v));
+      continue;
+    }
     const assignMatch = line.match(/^\s+([a-zA-Z_]\w*)\s*(?:\+=|-=|\*=|\/\/=|\/=|=(?!=))/);
     if (assignMatch) {
       const varName = assignMatch[1];
-      if (topVars.has(varName) && !funcGlobals.has(varName)) {
+      if (topVars.has(varName) && !funcGlobals.has(varName) && !funcLocals.has(varName)) {
         missingGlobals.add(`${inFunc}() 內的 ${varName}`);
       }
     }
@@ -82,19 +99,39 @@ export function lintWorkspace(files: Sources): LintIssue[] {
     });
   }
 
-  // 檢查 ui.py 是否把文字畫在底欄交界切半危險區 y=225..245
+  // 檢查 ui.py 是否把文字畫在底欄交界切半危險區 y=225..245，並偵測同函式內水平文字重疊
   const uiLines = (files['ui.py'] || '').replace(/\r\n/g, '\n').split('\n');
+  let uiFunc = '__top__';
+  const placedTexts: Array<{ fn: string; line: number; x: number; y: number; w: number }> = [];
   for (let i = 0; i < uiLines.length; i++) {
-    const m = uiLines[i].match(/(?:safe_text|screen\.text|label|caption)\s*\(\s*\d+\s*,\s*(\d+)/);
+    const fnM = uiLines[i].match(/^def\s+([a-zA-Z_]\w*)\s*\(/);
+    if (fnM) uiFunc = fnM[1];
+    const m = uiLines[i].match(/(?:safe_text|screen\.text|label|caption)\s*\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(['"])(.*?)\3/);
+    const yOnly = uiLines[i].match(/(?:safe_text|screen\.text|label|caption)\s*\(\s*\d+\s*,\s*(\d+)/);
+    const y = m ? Number(m[2]) : yOnly ? Number(yOnly[1]) : NaN;
+    if (!Number.isNaN(y) && y >= 225 && y <= 245) {
+      issues.push({
+        file: 'ui.py',
+        level: 'warning',
+        message: `第 ${i + 1} 行文字 y=${y} 位於底欄交界危險區（225..245），極可能被底欄色塊切半，請移至 y<=220 或底欄 y>=256。`,
+      });
+    }
     if (m) {
-      const y = Number(m[1]);
-      if (y >= 225 && y <= 245) {
-        issues.push({
-          file: 'ui.py',
-          level: 'warning',
-          message: `第 ${i + 1} 行文字 y=${y} 位於底欄交界危險區（225..245），極可能被底欄色塊切半，請移至 y<=220 或底欄 y>=256。`,
-        });
+      const x = Number(m[1]);
+      const txt = m[4];
+      let estW = 0;
+      for (const ch of txt) estW += ch.charCodeAt(0) < 128 ? 8 : 16;
+      for (const prev of placedTexts) {
+        if (prev.fn === uiFunc && Math.abs(prev.y - y) < 12 && x < prev.x + prev.w && prev.x < x + estW) {
+          issues.push({
+            file: 'ui.py',
+            level: 'warning',
+            message: `第 ${prev.line} 行與第 ${i + 1} 行文字在 y≈${y} 處可能水平重疊，請錯開 x 或移至下一列。`,
+          });
+          break;
+        }
       }
+      placedTexts.push({ fn: uiFunc, line: i + 1, x, y, w: estW });
     }
   }
 
@@ -150,6 +187,23 @@ export function lintWorkspace(files: Sources): LintIssue[] {
       file: 'ui.py',
       level: 'error',
       message: `ui.py 呼叫了未定義的繪圖函式：${Array.from(missingDraws).join('、')}（請確認已貼入 sprite 定義）。`,
+    });
+  }
+
+  // R9.21：觸覺音效與 NVS 持久化品質引導（warning 級別，不阻擋 WASM 試跑）
+  const stSrc = files['state.py'] || '';
+  if (prompt && /(?:nvs|最高分|存檔|紀錄|功德)/i.test(prompt) && !/\bnvs\.set\s*\(/.test(stSrc + '\n' + (files['main.py'] || ''))) {
+    issues.push({
+      file: 'state.py',
+      level: 'warning',
+      message: '需求提及最高分/NVS 存檔，建議於 state.py 加入 nvs.get/nvs.set 持久化。',
+    });
+  }
+  if (!/\baudio\./.test(stSrc)) {
+    issues.push({
+      file: 'state.py',
+      level: 'warning',
+      message: 'state.py 尚未加入觸覺音效，建議於按鍵/得分/碰撞事件加入 audio.play_tone(...) 提升掌機手感。',
     });
   }
 

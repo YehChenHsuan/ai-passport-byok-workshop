@@ -633,6 +633,142 @@ try {
   assert.equal(r914Out.parity?.dimensions.find((d) => d.key === 'convergence')?.note, '2 輪');
   assert.ok(r914Out.qa?.passed);
   console.log('R9.14 batch_write verify=true 2-turn convergence passed');
+
+// R9.17 test: resilient argument shapes for use_assets (ids/fuzzy fallback) & batch_write (array/top-level)
+api.setAssetCatalogForTest(catJson);
+let r917Turn = 0;
+const r917Mocks = [
+  { tool_calls: [{ id: 'f1', function: { name: 'use_assets', arguments: JSON.stringify({ ids: ['cat_nonexistent_fuzzy', meteorHits[0].id], size: 16 }) } }] },
+  {
+    tool_calls: [
+      {
+        id: 'f2',
+        function: {
+          name: 'batch_write',
+          arguments: JSON.stringify({
+            files: [
+              { file: 'state.py', content: "scene='title'\ndef update(e):\n    global scene\n    if e=='ok':\n        scene='play'\n    elif e=='back':\n        scene='title'" },
+              { path: 'ui.py', content: "def draw():\n    screen.clear(0)\n    label(10,10,scene)\n    screen.flush()" },
+            ],
+            verify: true,
+            title: 'R9.17 彈性參數',
+            summary: '測試',
+          }),
+        },
+      },
+    ],
+  },
+  { tool_calls: [{ id: 'f3', function: { name: 'finish_task', arguments: JSON.stringify({ title: 'R9.17 彈性參數', category: 'game', summary: '測試' }) } }] },
+];
+globalThis.fetch = async (url) => {
+  if (!String(url).includes('chat/completions')) return new Response('not found', { status: 404 });
+  const choiceMsg = r917Mocks[r917Turn++] ?? r917Mocks[r917Mocks.length - 1];
+  return new Response(JSON.stringify({ choices: [{ message: choiceMsg }], usage: { prompt_tokens: 5, completion_tokens: 5 } }), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  });
+};
+try {
+  const r917Out = await api.runR9CodingAgent({
+    config: { provider: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-3.8-flash', rememberKey: false },
+    apiKey: 'sk-r917-test',
+    prompt: '測試彈性參數',
+    category: 'game',
+    verifyWorkspace: async (files) => {
+      const p = await api.packRoute1BMergedBin(base, api.link(files), {});
+      return { ok: true, report: 'PASS', packed: p, preview: { width: 480, height: 320, data: richData } };
+    },
+  });
+  assert.ok(r917Out.steps.some((s) => s.tool === 'use_assets' && s.status === 'ok'));
+  assert.ok(r917Out.qa?.passed);
+  console.log('R9.17 resilient use_assets and batch_write parsing passed');
+} finally {
+  globalThis.fetch = origFetch;
+  api.setAssetCatalogForTest(null);
+}
+
+// R9.18 test: multi-entity pre-search includes BOTH cat and meteor for "太空貓咪閃避隕石"
+api.setAssetCatalogForTest(catJson);
+let r918PromptDump = '';
+let r918Turn = 0;
+const r918Mocks = [
+  { tool_calls: [{ id: 'm1', function: { name: 'run_verify', arguments: JSON.stringify({ title: 'R9.18 多實體', summary: '測試' }) } }] },
+  { tool_calls: [{ id: 'm2', function: { name: 'finish_task', arguments: JSON.stringify({ title: 'R9.18 多實體', category: 'game', summary: '測試' }) } }] },
+];
+globalThis.fetch = async (url, init) => {
+  if (!String(url).includes('chat/completions')) return new Response('not found', { status: 404 });
+  if (r918Turn === 0) r918PromptDump = String(init?.body || '');
+  const choiceMsg = r918Mocks[r918Turn++] ?? r918Mocks[r918Mocks.length - 1];
+  return new Response(JSON.stringify({ choices: [{ message: choiceMsg }], usage: { prompt_tokens: 5, completion_tokens: 5 } }), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  });
+};
+try {
+  await api.runR9CodingAgent({
+    config: { provider: 'deepseek', baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat', rememberKey: false },
+    apiKey: 'sk-r918-test',
+    prompt: '製作一款太空貓咪閃避隕石遊戲',
+    category: 'game',
+    verifyWorkspace: async (files) => {
+      const p = await api.packRoute1BMergedBin(base, api.link(files), {});
+      return { ok: true, report: 'PASS', packed: p, preview: { width: 480, height: 320, data: richData } };
+    },
+  });
+  assert.match(r918PromptDump, /cat_/);
+  assert.match(r918PromptDump, /meteor/);
+  console.log('R9.18 multi-entity balanced pre-search passed');
+} finally {
+  globalThis.fetch = origFetch;
+  api.setAssetCatalogForTest(null);
+}
+
+// R9.19 test: zero false-positive global lint on params/for-vars + horizontal text overlap warning
+const lint919 = api.lintWorkspace({
+  ...api.seed,
+  'state.py': "i = 0\nscore = 0\ndef helper(score):\n    score = 1\n    for i in range(3):\n        pass\ndef update(e):\n    pass",
+  'ui.py': "def draw():\n    screen.clear(0)\n    label(10, 260, '確認敲木魚')\n    label(40, 262, '上/下切換')\n    screen.flush()",
+});
+assert.equal(lint919.some((l) => l.file === 'state.py' && l.message.includes('global')), false);
+assert.ok(lint919.some((l) => l.file === 'ui.py' && l.level === 'warning' && l.message.includes('水平重疊')));
+console.log('R9.19 zero-false-positive lint and text-overlap detection passed');
+
+// R9.20 test: indentation-tolerant applySmartEdit succeeds on unique match & rejects ambiguous match
+const indSrc = 'def draw():\n    if scene == "play":\n        score_x = 10\n        label(score_x, 10, "hi")\n';
+const indOk = api.applySmartEdit(indSrc, 'score_x = 10\nlabel(score_x, 10, "hi")', 'score_x = 20\nlabel(score_x, 10, "ok")');
+assert.equal(indOk.ok, true);
+assert.equal(indOk.repaired, true);
+assert.match(indOk.content, /        score_x = 20\n        label\(score_x, 10, "ok"\)/);
+const indDup = api.applySmartEdit('    x = 1\n        x = 1\n', 'x = 1', 'x = 2');
+assert.equal(indDup.ok, false);
+console.log('R9.20 indentation-tolerant applySmartEdit passed');
+
+// R9.21 test: audio & NVS guidance warnings
+const lint921 = api.lintWorkspace(
+  {
+    ...api.seed,
+    'state.py': "def update(e):\n    pass",
+    'ui.py': "def draw():\n    screen.clear(0)\n    screen.flush()",
+  },
+  '顯示最高分並存NVS',
+);
+assert.ok(lint921.some((l) => l.level === 'warning' && l.message.includes('nvs.set')));
+assert.ok(lint921.some((l) => l.level === 'warning' && l.message.includes('audio.play_tone')));
+console.log('R9.21 audio and NVS guidance passed');
+
+// R9.23 test: visualQa supports tool/timer states and reports hudVisible/hasSprites
+const toolQa = api.evaluateVisualQa(
+  { width: 480, height: 320, data: richData },
+  {
+    ...api.seed,
+    'state.py': "scene = 'work'\ndef update(e):\n    global scene\n    if e == 'ok': scene = 'pause'\n    elif e == 'up': scene = 'break'",
+    'ui.py': "def draw():\n    screen.clear(0)\n    screen.sprite_map(0, 0, 2, 2, 'AA', {'A': 0xffff})\n    screen.flush()",
+  },
+);
+assert.equal(toolQa.passed, true);
+assert.equal(toolQa.hasSprites, true);
+assert.match(toolQa.summary, /HUD=/);
+console.log('R9.23 visualQa tool states, HUD clarity, and sprite check passed');
 } finally {
   globalThis.fetch = origFetch;
 }

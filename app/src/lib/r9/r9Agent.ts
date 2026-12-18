@@ -309,7 +309,7 @@ const R9_TOOLS = [
     type: 'function',
     function: {
       name: 'look_at_screen',
-      description: '重檢最近一次 run_verify 的畫面截圖與視覺評分表。',
+      description: '僅除錯用（run_verify 與 batch_write(verify=true) 已內建 QA，通過時請勿呼叫，直接呼叫 finish_task）。',
       parameters: { type: 'object', properties: {}, required: [] },
     },
   },
@@ -454,7 +454,7 @@ export async function runR9CodingAgent(opts: R9AgentOptions): Promise<R9AgentRes
 你有 16 個工具與 ${maxSteps} 輪額度。支援**單輪平行呼叫多個工具**以省 Token 並加快收斂：
 1. 第 1 輪可同時呼叫 update_plan + 1 個 read_example + use_assets（直接從使用者訊息中的「預先檢索圖庫候選素材」選取 ID，免再 search_asset）。
 2. 第 2 輪優先使用 **batch_write**（並帶入 verify=true, title, summary）一次寫入 state.py 與 ui.py 並同步完成 WASM 試跑與視覺 QA；注意背景圓盤必先於精靈/文字繪製，禁止在 y=225..245 放字。
-3. 若第 2 輪已帶 verify=true 且通過，第 3 輪即可直接呼叫 finish_task 交付；否則於修補後呼叫 run_verify（或 batch_edit 並帶 verify=true）。
+3. 若第 2 輪已帶 verify=true 且通過，第 3 輪即可直接呼叫 finish_task 交付；若僅有少數 Lint/WASM 錯誤，請用 **batch_edit(..., verify=true)** 局部修補，勿整檔重寫 batch_write。
 ${seedContract}
 可用技能（read_skill）：
 ${skillMenu}
@@ -463,15 +463,42 @@ ${skillMenu}
 ${exampleMenu}
 `;
 
-  // R9.8：預先檢索圖庫候選素材，省去模型額外呼叫 search_asset 的輪數
+  // R9.18：多實體平衡預先檢索（拆解主角、障礙物、道具關鍵字，確保候選清單同時涵蓋主角與敵方/道具）
   let presearchBlock = '';
   try {
     const cleanPrompt = prompt.split('以下為測試診斷')[0];
-    const hits = await searchAssets(cleanPrompt, 8);
-    if (hits.length > 0) {
+    const entityRx =
+      /(太空|貓咪|貓|小貓|狗|兔|鳥|魚|龍|史萊姆|勇士|英雄|騎士|隕石|火球|怪物|木魚|蓮花|番茄|時鐘|寶箱|地牢|汽車|火箭|飛船|星星|愛心|金幣|[a-zA-Z]{3,})/g;
+    const rawEntities = Array.from(new Set(cleanPrompt.match(entityRx) ?? [])).slice(0, 4);
+    const seenIds = new Set<string>();
+    const balanced: Awaited<ReturnType<typeof searchAssets>> = [];
+    if (rawEntities.length >= 2) {
+      const perEntity = await Promise.all(rawEntities.map((kw) => searchAssets(kw, 3)));
+      for (let slot = 0; slot < 3 && balanced.length < 8; slot++) {
+        for (const group of perEntity) {
+          const item = group[slot];
+          if (item && !seenIds.has(item.id)) {
+            seenIds.add(item.id);
+            balanced.push(item);
+            if (balanced.length >= 8) break;
+          }
+        }
+      }
+    }
+    if (balanced.length < 6) {
+      const fallbackHits = await searchAssets(cleanPrompt, 8);
+      for (const item of fallbackHits) {
+        if (!seenIds.has(item.id)) {
+          seenIds.add(item.id);
+          balanced.push(item);
+          if (balanced.length >= 8) break;
+        }
+      }
+    }
+    if (balanced.length > 0) {
       presearchBlock =
         '【預先檢索圖庫候選素材（可直接傳給 use_assets，免再 search_asset）】\n' +
-        hits.map((h) => `- ${h.id} [${h.category}] ${h.title} (${h.tags})`).join('\n');
+        balanced.map((h) => `- ${h.id} [${h.category}] ${h.title} (${h.tags})`).join('\n');
     }
   } catch {
     // 單元測試或離線無圖庫時安全略過
@@ -629,7 +656,7 @@ ${exampleMenu}
           }
           return {
             ok: true,
-            text: `PASS：靜態、16 秒 WASM 模擬與視覺 QA 全數通過（${lastQa.score}/100）。\n${verifyRes.report}\n視覺 QA 評分表：${lastQa.summary}\n請直接呼叫 finish_task 交付作品！`,
+            text: `PASS：靜態、16 秒 WASM 模擬與視覺 QA 已通過（${lastQa.score}/100）。\n${verifyRes.report}\n視覺 QA 評分表：${lastQa.summary}\n無須呼叫 look_at_screen，請立刻呼叫 finish_task 交付作品！`,
             summary: `WASM + 視覺 QA 通過（${lastQa.score}/100）`,
           };
         }
@@ -748,26 +775,53 @@ ${exampleMenu}
         } else if (toolName === 'use_asset') {
           const id = String(args.id ?? '');
           const size = typeof args.size === 'number' ? args.size : 16;
-          const spr = await renderAssetToSprite(id, size);
+          let spr: Awaited<ReturnType<typeof renderAssetToSprite>>;
+          try {
+            spr = await renderAssetToSprite(id, size);
+          } catch {
+            // R9.17：ID 未精準命中時自動以模糊搜尋補救，避免整輪白費
+            const fallback = await searchAssets(id.replace(/_/g, ' '), 1);
+            if (!fallback.length) throw new Error(`找不到素材 ID：${id}`);
+            spr = await renderAssetToSprite(fallback[0].id, size);
+          }
           usedAssetCatalog = true;
           const fnName = spr.id.replace(/[^a-zA-Z0-9_]/g, '_').replace(/^(\d)/, '_$1');
           toolResultText = `已光柵化素材「${spr.title}」(${spr.width}x${spr.height})，請貼入 ui.py 並呼叫 draw_${fnName}(x, y, 2)：\n${spr.pythonSnippet}`;
           stepSummary = `套用圖庫素材：${spr.title} (${spr.width}x${spr.height})`;
         } else if (toolName === 'use_assets') {
-          const items = Array.isArray(args.items) ? args.items.slice(0, 6) : [];
+          // R9.17：相容多種 LLM 參數格式（items 物件陣列、items 字串陣列、ids 陣列）
+          const rawList = Array.isArray(args.items)
+            ? args.items
+            : Array.isArray(args.ids)
+              ? args.ids
+              : [];
+          const items = rawList.slice(0, 6);
+          const defaultSize = typeof args.size === 'number' ? args.size : 16;
           if (!items.length) {
             toolOk = false;
-            toolResultText = 'use_assets 失敗：請提供 items 陣列，每項包含 id 與可選 size。';
+            toolResultText = 'use_assets 失敗：請提供 items: [{id, size}] 或 ids: ["id1", "id2"]。';
             stepSummary = '批次套用素材失敗';
           } else {
             const parts: string[] = [];
             const titles: string[] = [];
             for (const rawItem of items) {
-              const item = (rawItem && typeof rawItem === 'object' ? rawItem : {}) as { id?: unknown; size?: unknown };
-              const id = String(item.id ?? '');
+              const id =
+                typeof rawItem === 'string'
+                  ? rawItem.trim()
+                  : String(((rawItem && typeof rawItem === 'object' ? rawItem : {}) as { id?: unknown }).id ?? '').trim();
               if (!id) continue;
-              const size = typeof item.size === 'number' ? item.size : 16;
-              const spr = await renderAssetToSprite(id, size);
+              const itemSize =
+                rawItem && typeof rawItem === 'object' && typeof (rawItem as { size?: unknown }).size === 'number'
+                  ? ((rawItem as { size: number }).size)
+                  : defaultSize;
+              let spr: Awaited<ReturnType<typeof renderAssetToSprite>> | null = null;
+              try {
+                spr = await renderAssetToSprite(id, itemSize);
+              } catch {
+                const fallback = await searchAssets(id.replace(/_/g, ' '), 1);
+                if (fallback.length) spr = await renderAssetToSprite(fallback[0].id, itemSize);
+              }
+              if (!spr) continue;
               usedAssetCatalog = true;
               const fnName = spr.id.replace(/[^a-zA-Z0-9_]/g, '_').replace(/^(\d)/, '_$1');
               titles.push(`${spr.title}(${spr.width}x${spr.height})`);
@@ -835,7 +889,7 @@ ${exampleMenu}
                 removed: diffLines.filter((d) => d.type === 'del').length,
                 lines: diffLines,
               }];
-              const lints = lintWorkspace(staged).filter((l) => l.file === file);
+              const lints = lintWorkspace(staged, prompt).filter((l) => l.file === file);
               const lintNote = lints.length
                 ? '\n[即時 Lint 提醒] ' + lints.map((l) => l.message).join('；')
                 : '';
@@ -916,12 +970,12 @@ ${exampleMenu}
               visualPassedHash = null;
               stepDiff = diffs;
             }
-            const lints = lintWorkspace(staged).filter((l) => touchedFiles.has(l.file as keyof Sources));
+            const lints = lintWorkspace(staged, prompt).filter((l) => touchedFiles.has(l.file as keyof Sources));
             const lintNote = lints.length ? '\n[即時 Lint 提醒] ' + lints.map((l) => `${l.file}: ${l.message}`).join('；') : '';
             toolResultText = `${logs.join('\n')}${lintNote}`;
             stepSummary = `批次修補 ${diffs.length}/${rawEdits.length} 處`;
             if (args.verify === true && toolOk) {
-              const errLints = lintWorkspace(staged).filter((l) => l.level === 'error');
+              const errLints = lintWorkspace(staged, prompt).filter((l) => l.level === 'error');
               if (errLints.length > 0) {
                 toolOk = false;
                 toolResultText += `\n[略過 WASM：尚有 Lint 錯誤，請先修正]\n${errLints.map((l) => `${l.file}: ${l.message}`).join('\n')}`;
@@ -935,7 +989,23 @@ ${exampleMenu}
             }
           }
         } else if (toolName === 'batch_write') {
-          const filesObj = (args.files && typeof args.files === 'object' ? args.files : {}) as Record<string, unknown>;
+          // R9.17：相容物件 {files:{...}}、陣列 {files:[{file,content}]} 與頂層省略 files 鍵 { 'state.py': ... }
+          let filesObj: Record<string, unknown> = {};
+          if (Array.isArray(args.files)) {
+            for (const row of args.files) {
+              if (row && typeof row === 'object') {
+                const r = row as Record<string, unknown>;
+                const k = String(r.file ?? r.path ?? r.name ?? '');
+                if (k && typeof r.content === 'string') filesObj[k] = r.content;
+              }
+            }
+          } else if (args.files && typeof args.files === 'object') {
+            filesObj = args.files as Record<string, unknown>;
+          } else {
+            for (const k of ['state.py', 'ui.py', 'input_handler.py', 'main.py']) {
+              if (typeof args[k] === 'string') filesObj[k] = args[k];
+            }
+          }
           const entries = Object.entries(filesObj).filter(([k, v]) => isValidFile(k) && typeof v === 'string' && v.trim());
           if (!entries.length) {
             toolOk = false;
@@ -961,7 +1031,7 @@ ${exampleMenu}
             verifiedHash = null;
             visualPassedHash = null;
             stepDiff = diffs;
-            const lints = lintWorkspace(staged);
+            const lints = lintWorkspace(staged, prompt);
             const errLints = lints.filter((l) => l.level === 'error');
             const lintNote = lints.length
               ? '\n[即時 Lint 提醒] ' + lints.map((l) => `${l.file}: ${l.message}`).join('；')
