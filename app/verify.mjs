@@ -769,6 +769,124 @@ assert.equal(toolQa.passed, true);
 assert.equal(toolQa.hasSprites, true);
 assert.match(toolQa.summary, /HUD=/);
 console.log('R9.23 visualQa tool states, HUD clarity, and sprite check passed');
+
+// R9.27 test: system prompt is 100% static across different prompts, maxSteps, and initialFiles
+const sysMsgs = [];
+globalThis.fetch = async (url, init) => {
+  if (!String(url).includes('chat/completions')) return new Response('not found', { status: 404 });
+  const body = JSON.parse(String(init?.body || '{}'));
+  sysMsgs.push(body.messages?.[0]?.content ?? '');
+  return new Response(
+    JSON.stringify({
+      choices: [
+        {
+          message: {
+            tool_calls:
+              sysMsgs.length % 2 === 1
+                ? [{ id: 's1', function: { name: 'run_verify', arguments: JSON.stringify({ title: 'T', summary: 'S' }) } }]
+                : [{ id: 's2', function: { name: 'finish_task', arguments: JSON.stringify({ title: 'T', category: 'game', summary: 'S' }) } }],
+          },
+        },
+      ],
+      usage: { prompt_tokens: 5, completion_tokens: 5 },
+    }),
+    { status: 200, headers: { 'Content-Type': 'application/json' } },
+  );
+};
+try {
+  await api.runR9CodingAgent({
+    config: { provider: 'deepseek', baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat', rememberKey: false },
+    apiKey: 'sk-r927-a',
+    prompt: '測試 A',
+    category: 'game',
+    maxSteps: 12,
+    verifyWorkspace: async (files) => ({ ok: true, report: 'PASS', packed: await api.packRoute1BMergedBin(base, api.link(files), {}), preview: { width: 480, height: 320, data: richData } }),
+  });
+  await api.runR9CodingAgent({
+    config: { provider: 'deepseek', baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat', rememberKey: false },
+    apiKey: 'sk-r927-b',
+    prompt: '測試 B',
+    category: 'tool',
+    maxSteps: 25,
+    initialFiles: { ...api.seed },
+    verifyWorkspace: async (files) => ({ ok: true, report: 'PASS', packed: await api.packRoute1BMergedBin(base, api.link(files), {}), preview: { width: 480, height: 320, data: richData } }),
+  });
+  assert.equal(sysMsgs[0], sysMsgs[2]);
+  console.log('R9.27 static-prefix system prompt passed');
+
+// R9.28 test: buildWorkspaceOutline extracts vars/funcs and injects into follow-up initialFiles runs
+const outline = api.buildWorkspaceOutline(api.seed);
+assert.match(outline, /state\.py.*L5: def update\(event\)/);
+assert.match(outline, /ui\.py.*L1: def draw\(\)/);
+let r928Body = '';
+let r928Turn = 0;
+globalThis.fetch = async (url, init) => {
+  if (!String(url).includes('chat/completions')) return new Response('not found', { status: 404 });
+  if (r928Turn === 0) r928Body = String(init?.body || '');
+  const tc =
+    r928Turn++ === 0
+      ? [{ id: 'o1', function: { name: 'run_verify', arguments: JSON.stringify({ title: 'O', summary: 'S' }) } }]
+      : [{ id: 'o2', function: { name: 'finish_task', arguments: JSON.stringify({ title: 'O', category: 'game', summary: 'S' }) } }];
+  return new Response(JSON.stringify({ choices: [{ message: { tool_calls: tc } }], usage: { prompt_tokens: 5, completion_tokens: 5 } }), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  });
+};
+try {
+  await api.runR9CodingAgent({
+    config: { provider: 'deepseek', baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat', rememberKey: false },
+    apiKey: 'sk-r928',
+    prompt: '微調測試',
+    category: 'game',
+    initialFiles: { ...api.seed },
+    verifyWorkspace: async (files) => ({ ok: true, report: 'PASS', packed: await api.packRoute1BMergedBin(base, api.link(files), {}), preview: { width: 480, height: 320, data: richData } }),
+  });
+  assert.match(r928Body, /現有工作區符號大綱/);
+  assert.match(r928Body, /L5: def update\(event\)/);
+  console.log('R9.28 buildWorkspaceOutline follow-up injection passed');
+
+// R9.29 test: deterministic autoRepairTrivialTypos fixes screen.fill & time.sleep
+const rep929 = api.autoRepairTrivialTypos('def draw():\n    screen.fill(0x0000)\n    time.sleep(0.05)\n');
+assert.match(rep929.code, /screen\.clear\(0x0000\)/);
+assert.match(rep929.code, /time\.sleep_ms\(50\)/);
+assert.equal(rep929.fixes.length, 2);
+console.log('R9.29 deterministic autoRepairTrivialTypos passed');
+
+// R9.30 test: transient 503 auto-retried with backoff and succeeds on 200
+let r930Attempt = 0;
+globalThis.fetch = async (url) => {
+  if (!String(url).includes('chat/completions')) return new Response('not found', { status: 404 });
+  r930Attempt++;
+  if (r930Attempt === 1) return new Response('Service Unavailable', { status: 503 });
+  const tc =
+    r930Attempt === 2
+      ? [{ id: 'r1', function: { name: 'run_verify', arguments: JSON.stringify({ title: 'R9.30', summary: 'Retry' }) } }]
+      : [{ id: 'r2', function: { name: 'finish_task', arguments: JSON.stringify({ title: 'R9.30', category: 'game', summary: 'Retry' }) } }];
+  return new Response(JSON.stringify({ choices: [{ message: { tool_calls: tc } }], usage: { prompt_tokens: 5, completion_tokens: 5 } }), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  });
+};
+try {
+  const r930Out = await api.runR9CodingAgent({
+    config: { provider: 'deepseek', baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat', rememberKey: false },
+    apiKey: 'sk-r930',
+    prompt: '測試 503 自動重試',
+    category: 'game',
+    verifyWorkspace: async (files) => ({ ok: true, report: 'PASS', packed: await api.packRoute1BMergedBin(base, api.link(files), {}), preview: { width: 480, height: 320, data: richData } }),
+  });
+  assert.equal(r930Attempt, 3);
+  assert.ok(r930Out.qa?.passed);
+  console.log('R9.30 transient 429/5xx exponential-backoff retry passed');
+} finally {
+  globalThis.fetch = origFetch;
+}
+} finally {
+  globalThis.fetch = origFetch;
+}
+} finally {
+  globalThis.fetch = origFetch;
+}
 } finally {
   globalThis.fetch = origFetch;
 }

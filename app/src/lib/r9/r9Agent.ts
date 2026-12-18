@@ -18,7 +18,7 @@ import { getSkill, listSkillSummaries } from './skills';
 import { buildSprite, type PaletteName, type SpriteDslOp } from './spriteKit';
 import { renderAssetToSprite, searchAssets } from './assetCatalog';
 import { evaluateVisualQa, imageDataToDataUrl, type VisualQaReport } from './visualQa';
-import { lintWorkspace } from './pythonLint';
+import { autoRepairTrivialTypos, lintWorkspace } from './pythonLint';
 import { computeDesktopParityScore, type DesktopParityReport } from './parityScore';
 
 export interface R9VerifyResult {
@@ -64,6 +64,28 @@ function isValidFile(name: string): name is keyof Sources {
 
 function hashSources(files: Sources): string {
   return `${files['state.py']}\0${files['ui.py']}\0${files['input_handler.py']}\0${files['main.py']}`;
+}
+
+/** R9.28：為「繼續微調」模式產生 4 模組符號大綱（行數、頂層變數與函式行號），省去模型逐檔 read_file */
+export function buildWorkspaceOutline(files: Sources): string {
+  const out: string[] = [];
+  for (const name of ['state.py', 'ui.py', 'input_handler.py', 'main.py'] as const) {
+    const lines = (files[name] || '').replace(/\r\n/g, '\n').split('\n');
+    const vars: string[] = [];
+    const funcs: string[] = [];
+    lines.forEach((line, idx) => {
+      const vm = line.match(/^([a-zA-Z_]\w*)\s*=(?!=)/);
+      if (vm && vars.length < 12) vars.push(vm[1]);
+      const fm = line.match(/^def\s+([a-zA-Z_]\w*\s*\([^)]*\))/);
+      if (fm) funcs.push(`L${idx + 1}: def ${fm[1]}`);
+    });
+    out.push(
+      `- ${name} (${lines.length} 行)` +
+        (vars.length ? ` | 變數: ${vars.join(', ')}` : '') +
+        (funcs.length ? ` | 函式: ${funcs.join('; ')}` : ''),
+    );
+  }
+  return out.join('\n');
 }
 
 const R9_TOOLS = [
@@ -446,16 +468,17 @@ export async function runR9CodingAgent(opts: R9AgentOptions): Promise<R9AgentRes
   const exampleMenu = listExampleSummaries().map((e) => `- ${e.name} (${e.coreLoop}): ${e.summary}`).join('\n');
 
   const seedContract = !initialFiles
-    ? `\n【預設工作區契約（免呼叫 list_files / read_file）】\n- input_handler.py：已提供 read_event()（70ms 防抖），回傳 'up' | 'down' | 'ok' | 'back'(長按CONFIRM) | ''。\n- main.py：主迴圈每 40ms 依序呼叫 update(read_event()) 與 draw()。\n- state.py：須定義 scene / score 等狀態與 update(event)；ui.py：須定義 draw() 與 screen.flush()。\n除非需修改按鍵或迴圈週期，否則直接用 batch_write 覆寫 state.py 與 ui.py 即可。`
-    : '';
+    ? `【預設工作區契約（免呼叫 list_files / read_file）】\n- input_handler.py：已提供 read_event()（70ms 防抖），回傳 'up' | 'down' | 'ok' | 'back'(長按CONFIRM) | ''。\n- main.py：主迴圈每 40ms 依序呼叫 update(read_event()) 與 draw()。\n- state.py：須定義 scene / score 等狀態與 update(event)；ui.py：須定義 draw() 與 screen.flush()。\n除非需修改按鍵或迴圈週期，否則直接用 batch_write 覆寫 state.py 與 ui.py 即可。`
+    : `【現有工作區符號大綱（繼續微調模式，請優先用 batch_edit / edit_file 局部修改）】\n${buildWorkspaceOutline(initialFiles)}`;
 
+  // R9.27：System Prompt 全靜態前綴（不含動態 maxSteps 或 initialFiles 變數），最大化伺服器端 KV Prefix Cache 命中率
   const r9Instruction = `
-【R9.9 平行加速工作環境規範】
-你有 16 個工具與 ${maxSteps} 輪額度。支援**單輪平行呼叫多個工具**以省 Token 並加快收斂：
+【R9.27 平行加速工作環境規範】
+支援**單輪平行呼叫多個工具**以省 Token 並加快收斂：
 1. 第 1 輪可同時呼叫 update_plan + 1 個 read_example + use_assets（直接從使用者訊息中的「預先檢索圖庫候選素材」選取 ID，免再 search_asset）。
 2. 第 2 輪優先使用 **batch_write**（並帶入 verify=true, title, summary）一次寫入 state.py 與 ui.py 並同步完成 WASM 試跑與視覺 QA；注意背景圓盤必先於精靈/文字繪製，禁止在 y=225..245 放字。
 3. 若第 2 輪已帶 verify=true 且通過，第 3 輪即可直接呼叫 finish_task 交付；若僅有少數 Lint/WASM 錯誤，請用 **batch_edit(..., verify=true)** 局部修補，勿整檔重寫 batch_write。
-${seedContract}
+
 可用技能（read_skill）：
 ${skillMenu}
 
@@ -504,9 +527,10 @@ ${exampleMenu}
     // 單元測試或離線無圖庫時安全略過
   }
 
-  // R9.10：若已成功注入 1,472 圖庫預先檢索素材，略過冗長的舊版 galleryBrief() 以大幅降低每輪 Input Tokens
+  // R9.10 + R9.27：將動態的 seedContract 移至 userParts，確保 system prompt 跨會話 100% 靜態
   const userParts = [
     buildStructuredDesignBrief(prompt, category),
+    seedContract,
     presearchBlock,
     !presearchBlock ? galleryBrief() : '',
     !presearchBlock && !initialFiles && suggestedGalleryArt(prompt)
@@ -542,21 +566,47 @@ ${exampleMenu}
       status: 'running',
     });
 
-    const res = await fetch(url, {
-      method: 'POST',
-      redirect: 'error',
-      credentials: 'omit',
-      signal,
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey.trim()}` },
-      body: JSON.stringify({
-        model: config.model.trim(),
-        messages: compactMessages(messages, turn),
-        tools: R9_TOOLS,
-        tool_choice: 'auto',
-        temperature: 0.3,
-        max_tokens: 8192,
-      }),
+    const reqBody = JSON.stringify({
+      model: config.model.trim(),
+      messages: compactMessages(messages, turn),
+      tools: R9_TOOLS,
+      tool_choice: 'auto',
+      temperature: 0.3,
+      max_tokens: 8192,
     });
+    const retryableStatuses = new Set([429, 500, 502, 503, 504]);
+    let res!: Response;
+    for (let attempt = 0; attempt <= 2; attempt++) {
+      signal?.throwIfAborted();
+      res = await fetch(url, {
+        method: 'POST',
+        redirect: 'error',
+        credentials: 'omit',
+        signal,
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey.trim()}` },
+        body: reqBody,
+      });
+      if (res.ok || !retryableStatuses.has(res.status) || attempt === 2) break;
+      const delayMs = 1200 * (attempt + 1);
+      pushStep({
+        id: thinkId,
+        step: turn,
+        tool: 'llm_think',
+        summary: `端點暫時回應 ${res.status}，${(delayMs / 1000).toFixed(1)}s 後自動重試（${attempt + 1}/2）…`,
+        status: 'warn',
+      });
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(resolve, delayMs);
+        signal?.addEventListener(
+          'abort',
+          () => {
+            clearTimeout(timer);
+            reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+          },
+          { once: true },
+        );
+      });
+    }
 
     if (!res.ok) {
       const errText = redactKey(await res.text(), apiKey);
@@ -878,7 +928,8 @@ ${exampleMenu}
             } else {
               editSuccess++;
               const prevText = staged[file];
-              const normalized = normalizeModules({ [file]: editRes.content })[file] ?? editRes.content;
+              const repaired = autoRepairTrivialTypos(normalizeModules({ [file]: editRes.content })[file] ?? editRes.content);
+              const normalized = repaired.code;
               staged = { ...staged, [file]: normalized };
               verifiedHash = null;
               visualPassedHash = null;
@@ -908,7 +959,8 @@ ${exampleMenu}
           } else {
             editSuccess++;
             const prevText = staged[file];
-            const normalized = normalizeModules({ [file]: content })[file] ?? content;
+            const repaired = autoRepairTrivialTypos(normalizeModules({ [file]: content })[file] ?? content);
+            const normalized = repaired.code;
             staged = { ...staged, [file]: normalized };
             verifiedHash = null;
             visualPassedHash = null;
@@ -952,7 +1004,8 @@ ${exampleMenu}
               } else {
                 editSuccess++;
                 const prevText = staged[file];
-                const normalized = normalizeModules({ [file]: editRes.content })[file] ?? editRes.content;
+                const repaired = autoRepairTrivialTypos(normalizeModules({ [file]: editRes.content })[file] ?? editRes.content);
+                const normalized = repaired.code;
                 staged = { ...staged, [file]: normalized };
                 touchedFiles.add(file);
                 const dLines = computeLineDiff(prevText, normalized);
@@ -1018,7 +1071,8 @@ ${exampleMenu}
             for (const [k, rawVal] of entries) {
               const fileKey = k as keyof Sources;
               const prevText = staged[fileKey];
-              const normalized = normalizeModules({ [fileKey]: String(rawVal) })[fileKey] ?? String(rawVal);
+              const repaired = autoRepairTrivialTypos(normalizeModules({ [fileKey]: String(rawVal) })[fileKey] ?? String(rawVal));
+              const normalized = repaired.code;
               staged = { ...staged, [fileKey]: normalized };
               const dLines = computeLineDiff(prevText, normalized);
               diffs.push({

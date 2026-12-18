@@ -7,6 +7,24 @@ export interface LintIssue {
   message: string;
 }
 
+/** R9.29：安全確定性自動修復常見 CPython 筆誤（screen.fill -> screen.clear, time.sleep -> time.sleep_ms） */
+export function autoRepairTrivialTypos(code: string): { code: string; fixes: string[] } {
+  let out = code;
+  const fixes: string[] = [];
+  if (/\bscreen\.fill\s*\(/.test(out)) {
+    out = out.replace(/\bscreen\.fill\s*\(/g, 'screen.clear(');
+    fixes.push('screen.fill()→screen.clear()');
+  }
+  if (/\btime\.sleep\s*\(\s*(\d+(?:\.\d+)?)\s*\)/.test(out)) {
+    out = out.replace(/\btime\.sleep\s*\(\s*(\d+(?:\.\d+)?)\s*\)/g, (_m, sec) => {
+      const ms = Math.max(1, Math.round(Number(sec) * 1000));
+      return `time.sleep_ms(${ms})`;
+    });
+    fixes.push('time.sleep()→time.sleep_ms()');
+  }
+  return { code: out, fixes };
+}
+
 /**
  * 對 4 模組虛擬工作區執行快速靜態檢查：
  * 1. 禁止於非 main.py 使用 while 迴圈或額外 import
