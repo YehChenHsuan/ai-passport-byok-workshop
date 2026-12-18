@@ -20,7 +20,9 @@ export * from './src/lib/r9/examples.ts'
 export * from './src/lib/r9/spriteKit.ts'
 export * from './src/lib/r9/visualQa.ts'
 export * from './src/lib/r9/r9Agent.ts'
-export * from './src/lib/r9/assetCatalog.ts'`,
+export * from './src/lib/r9/assetCatalog.ts'
+export * from './src/lib/r9/pythonLint.ts'
+export * from './src/lib/r9/parityScore.ts'`,
     resolveDir: process.cwd(),
   },
   bundle: true,
@@ -390,3 +392,38 @@ assert.equal(renderedAsset.width, 16);
 assert.match(renderedAsset.pythonSnippet, /screen\.sprite_map/);
 api.setAssetCatalogForTest(null);
 console.log('R9.3 assetCatalog (1472 items) search, sprite render, and DSL auto-scale passed');
+
+// R9.4 tests: pre-flight Python linter & Desktop AI Coding Parity scorer
+const lintBad = api.lintWorkspace({
+  ...api.seed,
+  'state.py': "score = 0\ndef update(e):\n    score += 1",
+  'ui.py': "import os\ndef draw():\n    while True:\n        safe_text(10, 236, 'cut', 0xffff, 1)",
+});
+assert.ok(lintBad.some((l) => l.file === 'state.py' && l.message.includes('global')));
+assert.ok(lintBad.some((l) => l.file === 'ui.py' && l.message.includes('import')));
+assert.ok(lintBad.some((l) => l.file === 'ui.py' && l.message.includes('while')));
+assert.ok(lintBad.some((l) => l.file === 'ui.py' && l.level === 'warning' && l.message.includes('236')));
+
+const parity = api.computeDesktopParityScore({
+  passed: true,
+  apiTurns: 9,
+  editSuccess: 4,
+  editTotal: 4,
+  usedAssetCatalog: true,
+  visualQaScore: 100,
+  totalTokens: 78000,
+  durationMs: 28000,
+  hasLint: true,
+  hasRollback: true,
+  hasDiffUi: true,
+});
+assert.equal(parity.totalPercent, 100);
+assert.equal(parity.grade, 'S');
+
+const compacted = api.compactMessages(
+  [{ role: 'tool', tool_call_id: 't1', content: 'def draw_cat_sit(x,y):\n' + 'x'.repeat(240), _toolName: 'use_asset', _turn: 1 }],
+  11,
+);
+assert.match(compacted[0].content, /draw_cat_sit/);
+assert.ok(compacted[0].content.length < 100);
+console.log('R9.4/R9.6 pythonLint, Desktop Parity Scorer, and 8-turn compaction passed');

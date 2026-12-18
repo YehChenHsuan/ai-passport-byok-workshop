@@ -18,6 +18,8 @@ import { getSkill, listSkillSummaries } from './skills';
 import { buildSprite, type PaletteName, type SpriteDslOp } from './spriteKit';
 import { renderAssetToSprite, searchAssets } from './assetCatalog';
 import { evaluateVisualQa, imageDataToDataUrl, type VisualQaReport } from './visualQa';
+import { lintWorkspace } from './pythonLint';
+import { computeDesktopParityScore, type DesktopParityReport } from './parityScore';
 
 export interface R9VerifyResult {
   ok: boolean;
@@ -49,6 +51,7 @@ export interface R9AgentResult {
   steps: AgentToolStep[];
   diff: FileDiffSummary[];
   qa?: VisualQaReport;
+  parity?: DesktopParityReport;
   promptTokens: number;
   completionTokens: number;
 }
@@ -221,6 +224,23 @@ const R9_TOOLS = [
   {
     type: 'function',
     function: {
+      name: 'batch_write',
+      description: '單輪同時寫入多個模組（例如一次寫入 state.py 與 ui.py），大幅減少對話輪數與 Token。',
+      parameters: {
+        type: 'object',
+        properties: {
+          files: {
+            type: 'object',
+            description: '鍵為檔名（state.py / ui.py / input_handler.py / main.py），值為完整 Python 程式碼',
+          },
+        },
+        required: ['files'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'run_verify',
       description: '執行靜態檢查、打包 .bin 並於 PocketPy WASM 試跑 16 秒產生畫面截圖。',
       parameters: {
@@ -273,20 +293,26 @@ type ChatMessage =
   | { role: 'system' | 'user' | 'assistant'; content: string | Array<Record<string, unknown>> | null; tool_calls?: ChatToolCall[] }
   | { role: 'tool'; tool_call_id: string; content: string; _toolName?: string; _turn?: number };
 
-/** 壓縮超過 6 輪的舊 read_* 工具回傳內容，避免上下文膨脹 */
-function compactMessages(messages: ChatMessage[], currentTurn: number): ChatMessage[] {
+/** 壓縮超過 8 輪的舊唯讀／素材工具回傳內容（實測 3 輪過度壓縮會導致模型忘記範例結構而增加重試），保留 draw_ 函式名 */
+export function compactMessages(messages: ChatMessage[], currentTurn: number): ChatMessage[] {
   return messages.map((m) => {
     if (
       m.role === 'tool' &&
       typeof m._turn === 'number' &&
-      currentTurn - m._turn > 6 &&
-      (m._toolName === 'read_file' || m._toolName === 'read_skill' || m._toolName === 'read_example') &&
-      m.content.length > 220
+      currentTurn - m._turn > 8 &&
+      (m._toolName === 'read_file' ||
+        m._toolName === 'read_skill' ||
+        m._toolName === 'read_example' ||
+        m._toolName === 'search_asset' ||
+        m._toolName === 'use_asset') &&
+      m.content.length > 180
     ) {
+      const fns = m.content.match(/draw_[a-zA-Z0-9_]+/g);
+      const fnHint = fns?.length ? `（保留函式：${[...new Set(fns)].join(', ')}）` : '';
       return {
         role: 'tool',
         tool_call_id: m.tool_call_id,
-        content: `[已壓縮第 ${m._turn} 輪 ${m._toolName} 內容（共 ${m.content.length} 字元）]`,
+        content: `[已壓縮第 ${m._turn} 輪 ${m._toolName} 內容（${m.content.length} 字元）${fnHint}]`,
       };
     }
     if (m.role === 'tool') {
@@ -325,8 +351,13 @@ export async function runR9CodingAgent(opts: R9AgentOptions): Promise<R9AgentRes
   const steps: AgentToolStep[] = [];
   const guardrail = new ToolLoopGuardrail();
   const maxSteps = opts.maxSteps ?? 30;
+  const runStartMs = Date.now();
   let promptTokens = 0;
   let completionTokens = 0;
+  let editTotal = 0;
+  let editSuccess = 0;
+  let usedAssetCatalog = false;
+  let apiTurns = 0;
 
   const preset = PROVIDER_PRESETS.find((p) => p.id === config.provider);
   const supportsVision = Boolean(preset?.supportsVision);
@@ -342,18 +373,16 @@ export async function runR9CodingAgent(opts: R9AgentOptions): Promise<R9AgentRes
   const exampleMenu = listExampleSummaries().map((e) => `- ${e.name} (${e.coreLoop}): ${e.summary}`).join('\n');
 
   const r9Instruction = `
-【R9 品質工作環境規範】
-你有 14 個工具與 ${maxSteps} 輪額度。嚴格遵守以下流程：
-1. 先呼叫 update_plan 宣告核心玩法機制（禁止單調純選單！），僅按需呼叫 1~2 個最相關的 read_skill / read_example（勿重複全讀，節省 Token）。
-2. **優先使用素材資料庫**：先呼叫 search_asset 搜尋內建 1,472 個精品圖庫，再用 use_asset 取得立體描邊 sprite_map；若圖庫無合適角色才用 make_sprite。
-3. 透過 write_file / edit_file 更新 state.py 與 ui.py；確保每個畫面（含 GAME OVER/結算）皆有獨立清屏或重繪底部提示區，絕不疊字。
-4. 修改後呼叫 run_verify（打包 .bin + WASM 16 秒試跑），接著**必須呼叫 look_at_screen** 檢視畫面評分表（不可黑屏、單色佔比 <= 90%、色數 >= 4、對比 >= 60、多幀有動態變化、狀態可達性通過）。
-5. 若評分或試跑未過，依據診斷持續修復並重測；只有 run_verify 與 look_at_screen 皆通過後才可呼叫 finish_task。
+【R9.5 平行加速工作環境規範】
+你有 15 個工具與 ${maxSteps} 輪額度。支援**單輪平行呼叫多個工具**以省 Token 並加快收斂：
+1. 第 1 輪可同時呼叫 update_plan + 1 個 read_example + search_asset；第 2 輪同時呼叫所需 use_asset。
+2. 第 3 輪優先使用 **batch_write** 一次寫入 state.py 與 ui.py；注意背景圓盤必先於精靈/文字繪製，禁止在 y=225..245 放字。
+3. 第 4 輪呼叫 run_verify，第 5 輪呼叫 look_at_screen（若通過即可同時或下一輪 finish_task）。
 
-可用技能（用 read_skill 讀取）：
+可用技能（read_skill）：
 ${skillMenu}
 
-可用異構範例（用 read_example 讀取）：
+可用範例（read_example）：
 ${exampleMenu}
 `;
 
@@ -381,6 +410,7 @@ ${exampleMenu}
   let finishedResult: R9AgentResult | null = null;
 
   for (let turn = 1; turn <= maxSteps; turn++) {
+    apiTurns = turn;
     signal?.throwIfAborted();
     const thinkId = `r9-turn-${turn}-llm`;
     const turnStart = Date.now();
@@ -559,6 +589,7 @@ ${exampleMenu}
           const id = String(args.id ?? '');
           const size = typeof args.size === 'number' ? args.size : 16;
           const spr = await renderAssetToSprite(id, size);
+          usedAssetCatalog = true;
           const fnName = spr.id.replace(/[^a-zA-Z0-9_]/g, '_').replace(/^(\d)/, '_$1');
           toolResultText = `已光柵化素材「${spr.title}」(${spr.width}x${spr.height})，請貼入 ui.py 並呼叫 draw_${fnName}(x, y, 2)：\n${spr.pythonSnippet}`;
           stepSummary = `套用圖庫素材：${spr.title} (${spr.width}x${spr.height})`;
@@ -589,6 +620,7 @@ ${exampleMenu}
           toolResultText = hits.length ? hits.slice(0, 50).join('\n') : '（無符合項目）';
           stepSummary = `搜尋「${pat}」命中 ${hits.length} 處`;
         } else if (toolName === 'edit_file') {
+          editTotal++;
           const file = String(args.file ?? '');
           if (!isValidFile(file)) {
             toolOk = false;
@@ -601,6 +633,7 @@ ${exampleMenu}
               toolResultText = editRes.error;
               stepSummary = `編輯 ${file} 失敗`;
             } else {
+              editSuccess++;
               const prevText = staged[file];
               const normalized = normalizeModules({ [file]: editRes.content })[file] ?? editRes.content;
               staged = { ...staged, [file]: normalized };
@@ -613,11 +646,16 @@ ${exampleMenu}
                 removed: diffLines.filter((d) => d.type === 'del').length,
                 lines: diffLines,
               }];
-              toolResultText = `已修改 ${file}${editRes.repaired ? '（自動修補空白格式）' : ''}。`;
+              const lints = lintWorkspace(staged).filter((l) => l.file === file);
+              const lintNote = lints.length
+                ? '\n[即時 Lint 提醒] ' + lints.map((l) => l.message).join('；')
+                : '';
+              toolResultText = `已修改 ${file}${editRes.repaired ? '（自動修補空白格式）' : ''}。${lintNote}`;
               stepSummary = `修改 ${file}（+${stepDiff[0].added}/-${stepDiff[0].removed}）`;
             }
           }
         } else if (toolName === 'write_file') {
+          editTotal++;
           const file = String(args.file ?? '');
           const content = String(args.content ?? '');
           if (!isValidFile(file) || !content.trim()) {
@@ -625,6 +663,7 @@ ${exampleMenu}
             toolResultText = `無效檔名或內容為空：${file}`;
             stepSummary = `寫入失敗：${file}`;
           } else {
+            editSuccess++;
             const prevText = staged[file];
             const normalized = normalizeModules({ [file]: content })[file] ?? content;
             staged = { ...staged, [file]: normalized };
@@ -637,8 +676,44 @@ ${exampleMenu}
               removed: diffLines.filter((d) => d.type === 'del').length,
               lines: diffLines,
             }];
-            toolResultText = `已寫入 ${file}。`;
+            const lints = lintWorkspace(staged).filter((l) => l.file === file);
+            const lintNote = lints.length
+              ? '\n[即時 Lint 提醒] ' + lints.map((l) => l.message).join('；')
+              : '';
+            toolResultText = `已寫入 ${file}。${lintNote}`;
             stepSummary = `寫入 ${file}（+${stepDiff[0].added}/-${stepDiff[0].removed}）`;
+          }
+        } else if (toolName === 'batch_write') {
+          const filesObj = (args.files && typeof args.files === 'object' ? args.files : {}) as Record<string, unknown>;
+          const entries = Object.entries(filesObj).filter(([k, v]) => isValidFile(k) && typeof v === 'string' && v.trim());
+          if (!entries.length) {
+            toolOk = false;
+            toolResultText = 'batch_write 失敗：請提供至少一個有效模組（state.py / ui.py / input_handler.py / main.py）與非空內容。';
+            stepSummary = '批次寫入失敗';
+          } else {
+            editTotal += entries.length;
+            editSuccess += entries.length;
+            const diffs: FileDiffSummary[] = [];
+            for (const [k, rawVal] of entries) {
+              const fileKey = k as keyof Sources;
+              const prevText = staged[fileKey];
+              const normalized = normalizeModules({ [fileKey]: String(rawVal) })[fileKey] ?? String(rawVal);
+              staged = { ...staged, [fileKey]: normalized };
+              const dLines = computeLineDiff(prevText, normalized);
+              diffs.push({
+                file: fileKey,
+                added: dLines.filter((d) => d.type === 'add').length,
+                removed: dLines.filter((d) => d.type === 'del').length,
+                lines: dLines,
+              });
+            }
+            verifiedHash = null;
+            visualPassedHash = null;
+            stepDiff = diffs;
+            const lints = lintWorkspace(staged);
+            const lintNote = lints.length ? '\n[即時 Lint 提醒] ' + lints.map((l) => `${l.file}: ${l.message}`).join('；') : '';
+            toolResultText = `已批次寫入 ${entries.map(([k]) => k).join(', ')}。${lintNote}`;
+            stepSummary = `批次寫入 ${entries.length} 檔`;
           }
         } else if (toolName === 'run_verify') {
           const title = String(args.title ?? lastMeta.title).trim() || lastMeta.title;
@@ -736,6 +811,19 @@ ${exampleMenu}
           }
 
           if (toolOk && lastPacked) {
+            const parity = computeDesktopParityScore({
+              passed: true,
+              apiTurns,
+              editSuccess,
+              editTotal,
+              usedAssetCatalog,
+              visualQaScore: lastQa?.score ?? 100,
+              totalTokens: promptTokens + completionTokens,
+              durationMs: Date.now() - runStartMs,
+              hasLint: true,
+              hasRollback: true,
+              hasDiffUi: true,
+            });
             finishedResult = {
               payload: {
                 title,
@@ -750,11 +838,12 @@ ${exampleMenu}
               steps,
               diff: computeWorkspaceDiff(baseFiles, staged),
               qa: lastQa,
+              parity,
               promptTokens,
               completionTokens,
             };
-            toolResultText = 'R9 驗收與視覺檢查全數通過，交付完成！';
-            stepSummary = `R9 交付完成「${title}」`;
+            toolResultText = `R9 驗收與視覺檢查全數通過，交付完成！（${parity.summary}）`;
+            stepSummary = `R9 交付完成「${title}」（相似度 ${parity.totalPercent}%）`;
           }
         } else {
           toolOk = false;
@@ -806,6 +895,19 @@ ${exampleMenu}
   }
 
   if (bestVerified && bestVerified.qa.passed) {
+    const parity = computeDesktopParityScore({
+      passed: true,
+      apiTurns,
+      editSuccess,
+      editTotal,
+      usedAssetCatalog,
+      visualQaScore: bestVerified.qa.score,
+      totalTokens: promptTokens + completionTokens,
+      durationMs: Date.now() - runStartMs,
+      hasLint: true,
+      hasRollback: true,
+      hasDiffUi: true,
+    });
     return {
       payload: {
         title: bestVerified.meta.title,
@@ -820,6 +922,7 @@ ${exampleMenu}
       steps,
       diff: computeWorkspaceDiff(baseFiles, bestVerified.files),
       qa: bestVerified.qa,
+      parity,
       promptTokens,
       completionTokens,
     };

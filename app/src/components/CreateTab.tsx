@@ -23,6 +23,8 @@ import {
 import { estimatePromptTokens, runCodingAgent, OutputError, consult, generateFrogArt } from '../lib/agent';
 import { runToolCodingAgent, ToolUnsupportedError, type AgentToolStep } from '../lib/agentLoop';
 import { runR9CodingAgent } from '../lib/r9/r9Agent';
+import type { DesktopParityReport } from '../lib/r9/parityScore';
+import { ParityScoreCard } from './ParityScoreCard';
 import type { FileDiffSummary } from '../lib/diff';
 import { AgentTimeline } from './AgentTimeline';
 import { WorkspaceDiffDrawer } from './WorkspaceDiffDrawer';
@@ -80,6 +82,7 @@ export const CreateTab: React.FC<CreateTabProps> = ({
   const [agentMode, setAgentMode] = useState<'r9_quality' | 'r8_agent' | 'r6_classic'>('r9_quality');
   const [toolSteps, setToolSteps] = useState<AgentToolStep[]>([]);
   const [lastDiff, setLastDiff] = useState<FileDiffSummary[]>([]);
+  const [lastParity, setLastParity] = useState<DesktopParityReport | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -134,6 +137,7 @@ export const CreateTab: React.FC<CreateTabProps> = ({
     setIssues([]);
     setToolSteps([]);
     setLastDiff([]);
+    setLastParity(null);
     if (prompt.includes(apiKey.trim()) && apiKey.trim()) {
       setErrorText('請勿在需求中包含 API Key');
       return;
@@ -269,11 +273,13 @@ export const CreateTab: React.FC<CreateTabProps> = ({
           setDraft(null);
           setPreviewCodeId(null);
           setLastDiff(r9Res.diff);
+          setLastParity(r9Res.parity ?? null);
           await onProjectsChanged();
           setEditingProjectId(r9Project.id);
           const qaTag = r9Res.qa ? ` · 視覺 QA ${r9Res.qa.score}/100` : '';
+          const parityTag = r9Res.parity ? ` · 桌面相似度 ${r9Res.parity.totalPercent}%` : '';
           setStatusText(
-            `R9 完成！已生成「${r9Project.title}」（${(r9Project.sizeBytes / 1024).toFixed(1)} KB · ${r9Res.steps.length} 步${qaTag}）`,
+            `R9 完成！已生成「${r9Project.title}」（${(r9Project.sizeBytes / 1024).toFixed(1)} KB · ${r9Res.steps.length} 步${qaTag}${parityTag}）`,
           );
           return;
         } catch (r9Err) {
@@ -986,6 +992,7 @@ export const CreateTab: React.FC<CreateTabProps> = ({
             ))}
           </div>
         )}
+        <ParityScoreCard report={lastParity} />
         <AgentTimeline steps={toolSteps} isRunning={isGenerating} />
         <WorkspaceDiffDrawer diffs={lastDiff} />
       </div>
