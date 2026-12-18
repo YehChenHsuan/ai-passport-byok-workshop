@@ -296,8 +296,8 @@ export async function runR9CodingAgent(opts: R9AgentOptions): Promise<R9AgentRes
   const r9Instruction = `
 【R9 品質工作環境規範】
 你有 12 個工具與 ${maxSteps} 輪額度。嚴格遵守以下流程：
-1. 先呼叫 update_plan 宣告核心玩法機制（禁止單調純選單！），並按需呼叫 read_skill / read_example。
-2. 用 make_sprite 產生鎖定色盤與自動外框/高光的精靈，再透過 write_file / edit_file 更新 state.py 與 ui.py。
+1. 先呼叫 update_plan 宣告核心玩法機制（禁止單調純選單！），僅按需呼叫 1~2 個最相關的 read_skill / read_example（勿重複全讀，節省 Token）。
+2. 用 make_sprite 產生鎖定色盤與自動外框/高光的精靈（同一角色勿重複呼叫不同色盤），再透過 write_file / edit_file 更新 state.py 與 ui.py。
 3. 修改後呼叫 run_verify（打包 .bin + WASM 16 秒試跑），接著**必須呼叫 look_at_screen** 檢視畫面評分表（不可黑屏、單色佔比 <= 90%、色數 >= 4、對比 >= 60、多幀有動態變化）。
 4. 若評分或試跑未過，依據診斷持續修復並重測；只有 run_verify 與 look_at_screen 皆通過後才可呼叫 finish_task。
 
