@@ -1,0 +1,65 @@
+"""Build two test releases through the actual PWA running on localhost."""
+import json,hashlib
+from pathlib import Path
+from threading import Thread
+from http.server import SimpleHTTPRequestHandler,ThreadingHTTPServer
+from playwright.sync_api import sync_playwright
+import sys
+idx=int(sys.argv[1])
+out=Path('../Passport-R6-Auto-Test')/str(idx)
+out.mkdir(exist_ok=True,parents=True)
+class Handler(SimpleHTTPRequestHandler):
+ def log_message(self,*args): pass
+http=ThreadingHTTPServer(('127.0.0.1',0),lambda *a:Handler(*a,directory='dist'))
+Thread(target=http.serve_forever,daemon=True).start()
+import getpass,time,re
+key=getpass.getpass("key: ")
+brief=['做繁體中文番茄鐘。確認開始或暫停，上下選擇 15 秒或 30 秒測試時間。顯示剩餘秒數，結束可重來，長按確認回首頁。不要使用持久化。','做繁體中文夜間尋路遊戲。三條路中一條有燈塔標記。上與下選擇，確認作答，三回合後看分數並可重玩，長按確認回首頁。固定輪換答案，程式精簡。','做繁體中文動物照顧遊戲。上餵食、下休息，確認檢查，滿足兩種需求後慶祝，確認重新照顧，長按確認回首頁。不用亂數及持久化。'][idx]
+(out/'brief.txt').write_text(brief,encoding='utf8')
+with sync_playwright() as pw:
+ b=pw.chromium.launch()
+ p=b.new_page(viewport={'width':390,'height':844},has_touch=True)
+ p.set_default_timeout(9000)
+ responses=[]
+ def track(r):
+  if 'chat/completions' in r.url:
+   responses.append(r)
+   print('HTTP',r.status,flush=True)
+ p.on('response',track)
+ p.on('requestfailed',lambda r:print('failed',r.failure))
+ p.goto('http://127.0.0.1:'+str(http.server_port))
+ p.get_by_text('設定 Key').first.click()
+ p.locator('input[placeholder*="API Key"]').fill(key)
+ p.get_by_text('儲存設定').click()
+ p.locator('textarea').first.fill(brief)
+ p.get_by_text('生成本機 .bin',exact=True).first.click()
+ for _ in range(240):
+  p.wait_for_timeout(1000)
+  if p.get_by_text('模組與還原點').count():break
+  if p.get_by_text('生成本機 .bin',exact=True).count():break
+ for r in responses:
+  try:
+   obj=r.json()
+   print(str(obj.get('usage',obj.get('error')))[:330].replace(key,'***'))
+   if obj.get('choices'):(out/('reply'+str(responses.index(r))+'.txt')).write_text(obj['choices'][0]['message']['content'].replace(key,'***'),encoding='utf8')
+  except:pass
+ if not p.get_by_text('模組與還原點').count():
+  print(p.locator('body').inner_text().replace(key,'***')[-750:]);b.close();exit(1)
+ def download(label,name):
+  with p.expect_download() as dl:p.get_by_text(label,exact=True).first.click()
+  dl.value.save_as(out/name)
+  return (out/name).read_bytes()
+ download('.bin','game.bin')
+ download('ZIP','game.zip')
+ p.get_by_text('Wi-Fi 更新（實驗版）').click()
+ download('下載更新包 .aipu','game.aipu')
+ p.get_by_text('模擬',exact=True).first.click()
+ p.wait_for_function("()=>document.querySelector('canvas')?.toDataURL().length>5000")
+ keys=p.locator('.hw-key')
+ print('ready')
+ for i,k in enumerate('xoudoodoouoooh'):
+  if k=='h':keys.nth(1).click(delay=850)
+  elif k!='x':keys.nth('uod'.index(k)).tap()
+  p.wait_for_timeout(360)
+  p.locator('canvas').first.screenshot(path=str(out/f'{i:02}.png'))
+ b.close()

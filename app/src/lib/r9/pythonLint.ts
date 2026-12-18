@@ -98,5 +98,60 @@ export function lintWorkspace(files: Sources): LintIssue[] {
     }
   }
 
+  // R9.12：攔截高頻底座 API 誤用與遺漏入口函式
+  for (const name of ['state.py', 'ui.py', 'input_handler.py', 'main.py'] as const) {
+    const src = files[name] || '';
+    if (/\bscreen\.fill\s*\(/.test(src)) {
+      issues.push({
+        file: name,
+        level: 'error',
+        message: 'PocketPy/ESP32 底座無 screen.fill()，請改用 screen.clear(color) 或 screen.fill_rect(x, y, w, h, color)。',
+      });
+    }
+    if (/\btime\.sleep\s*\(/.test(src)) {
+      issues.push({
+        file: name,
+        level: 'error',
+        message: '請改用 time.sleep_ms(ms)，勿使用 time.sleep()。',
+      });
+    }
+  }
+
+  if (!/^\s*def\s+update\s*\(/m.test(files['state.py'] || '')) {
+    issues.push({
+      file: 'state.py',
+      level: 'error',
+      message: 'state.py 缺少 def update(event): 入口函式。',
+    });
+  }
+  const uiSrc = files['ui.py'] || '';
+  if (!/^\s*def\s+draw\s*\(/m.test(uiSrc)) {
+    issues.push({
+      file: 'ui.py',
+      level: 'error',
+      message: 'ui.py 缺少 def draw(): 入口函式。',
+    });
+  }
+
+  // 檢查 ui.py 呼叫的 draw_*() 是否皆有定義
+  const definedDraws = new Set<string>();
+  for (const m of uiSrc.matchAll(/^\s*def\s+(draw_[a-zA-Z0-9_]+)\s*\(/gm)) {
+    definedDraws.add(m[1]);
+  }
+  const missingDraws = new Set<string>();
+  for (const m of uiSrc.matchAll(/\b(draw_[a-zA-Z0-9_]+)\s*\(/g)) {
+    const fn = m[1];
+    if (!definedDraws.has(fn)) {
+      missingDraws.add(fn);
+    }
+  }
+  if (missingDraws.size > 0) {
+    issues.push({
+      file: 'ui.py',
+      level: 'error',
+      message: `ui.py 呼叫了未定義的繪圖函式：${Array.from(missingDraws).join('、')}（請確認已貼入 sprite 定義）。`,
+    });
+  }
+
   return issues;
 }

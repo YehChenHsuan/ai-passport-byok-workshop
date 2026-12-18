@@ -113,13 +113,32 @@ export function applySmartEdit(source: string, before: string, after: string): S
     }
   }
 
+  // R9.11：定位最相近的 12 行視窗，省去模型額外呼叫 read_file 的輪數
+  const firstPatLine = (patLines.find((l) => l.trim().length > 0) ?? '').trim();
+  const patTokens = firstPatLine.split(/[^a-zA-Z0-9_]+/).filter((t) => t.length >= 2);
+  let bestLine = 0;
+  let bestScore = -1;
+  if (patTokens.length > 0) {
+    for (let i = 0; i < srcLines.length; i++) {
+      let sc = 0;
+      for (const tok of patTokens) {
+        if (srcLines[i].includes(tok)) sc++;
+      }
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestLine = i;
+      }
+    }
+  }
+  const winStart = Math.max(0, bestScore > 0 ? bestLine - 4 : 0);
+  const winEnd = Math.min(srcLines.length, winStart + 12);
   const preview = srcLines
-    .slice(0, 12)
-    .map((line, idx) => `${idx + 1}: ${line}`)
+    .slice(winStart, winEnd)
+    .map((line, idx) => `${winStart + idx + 1}: ${line}`)
     .join('\n');
   return {
     ok: false,
-    error: `找不到符合的 before 片段，請先呼叫 read_file 確認最新內容。檔案前 12 行預覽：\n${preview}`,
+    error: `找不到符合的 before 片段。最相近區段（第 ${winStart + 1}..${winEnd} 行）預覽：\n${preview}`,
   };
 }
 
@@ -134,12 +153,28 @@ export type GuardrailDecision = {
  */
 export class ToolLoopGuardrail {
   private exactFailures = new Map<string, number>();
+  private exactSuccesses = new Map<string, number>();
   private lastTool = '';
   private sameToolFailStreak = 0;
+  private lastSuccessTool = '';
+  private sameToolSuccessStreak = 0;
   private readOnlyStreak = 0;
 
   checkBefore(tool: string, argsSig: string): GuardrailDecision {
     const key = `${tool}:${argsSig}`;
+    const isWriteOrSprite = tool === 'batch_write' || tool === 'write_file' || tool === 'make_sprite';
+    if (isWriteOrSprite && (this.exactSuccesses.get(key) ?? 0) >= 1) {
+      return {
+        action: 'block',
+        message: `護欄攔截：${tool} 已以相同內容成功執行過，請勿重複覆寫，請直接呼叫 run_verify 驗證或用 edit_file 局部修改。`,
+      };
+    }
+    if (isWriteOrSprite && this.lastSuccessTool === tool && this.sameToolSuccessStreak >= 3) {
+      return {
+        action: 'block',
+        message: `護欄攔截：${tool} 已連續成功呼叫 ${this.sameToolSuccessStreak} 次，請改用 edit_file 局部修改或立即呼叫 run_verify！`,
+      };
+    }
     const count = this.exactFailures.get(key) ?? 0;
     if (count >= 3) {
       return {
@@ -181,9 +216,17 @@ export class ToolLoopGuardrail {
     const key = `${tool}:${argsSig}`;
     if (ok) {
       this.exactFailures.delete(key);
+      this.exactSuccesses.set(key, (this.exactSuccesses.get(key) ?? 0) + 1);
       if (this.lastTool === tool) this.sameToolFailStreak = 0;
+      if (this.lastSuccessTool === tool) {
+        this.sameToolSuccessStreak++;
+      } else {
+        this.lastSuccessTool = tool;
+        this.sameToolSuccessStreak = 1;
+      }
     } else {
       this.exactFailures.set(key, (this.exactFailures.get(key) ?? 0) + 1);
+      this.sameToolSuccessStreak = 0;
       if (this.lastTool === tool) {
         this.sameToolFailStreak++;
       } else {

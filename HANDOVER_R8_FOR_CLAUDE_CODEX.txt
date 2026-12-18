@@ -1,0 +1,177 @@
+# AI Passport BYOK Workshop R8｜Claude Code / Codex 完整交接文件
+
+> 本文件設計為**完全獨立可讀**（即使尚未取得本機資料夾，也能透過本文掌握專案全貌、硬體限制、SDK 規格、技術演進比較、R8 實作細節與後續挑戰）。
+
+---
+
+## 1. 專案基本資訊與取得方式
+
+- **專案名稱**：AI Passport BYOK Workshop（純瀏覽器端 AI Passport 掌機應用工坊）
+- **GitHub Repository**：`https://github.com/YehChenHsuan/ai-passport-byok-workshop`（主分支：`main`）
+- **最新已部署 Commit**：`6e22030`（GitHub Pages Run `50087925261`，線上實測 `HTTP 200`）
+- **線上部署網址**：`https://yehchenhsuan.github.io/ai-passport-byok-workshop/`
+- **參考開源專案**：`https://github.com/nikola66/web-agent`（純瀏覽器端 BYOK Coding Agent；本機曾 clone 至 `_ref/web-agent/` 並已設 `.gitignore`）
+- **技術棧**：React 19 + TypeScript 5.8 + Vite 6 + `vite-plugin-pwa` + `esptool-js` 0.5.7 + `jszip` 3.10.1 + PocketPy 2.2.1 WASM（`pocket.wasm`）+ ESP-IDF 5.5.3 / MicroPython 1.25
+
+### 如何從零拉取與執行專案
+```bash
+git clone https://github.com/YehChenHsuan/ai-passport-byok-workshop.git
+cd ai-passport-byok-workshop/app
+npm ci
+npm test                                                # 執行 verify.mjs 全部回歸與 R8 單元測試
+VITE_BASE_PATH=/ai-passport-byok-workshop/ npm run build # 執行 tsc --noEmit && vite build
+```
+
+---
+
+## 2. 目標硬體規格、韌體分割區與資源預算
+
+### 硬體平台（FoloToy AI Passport）
+- **MCU**：ESP32-C3（QFN32, revision v1.1）
+- **記憶體與儲存**：8 MB Flash、**無 PSRAM**、總可用 DRAM 約 ~320 KB
+- **螢幕**：240 × 320 ST7789P3 直向螢幕（RGB565 / 支援 24-bit `0xRRGGBB` 色碼轉換）
+- **按鍵**：`UP`、`DOWN`、`CONFIRM` 三鍵（支援短按放開觸發與 `500 ms` 長按觸發）
+- **USB 識別碼（實機驗證）**：`USB\VID_303A&PID_1001`（`MI_00` = USB 序列裝置，`MI_02` = USB JTAG/serial debug unit）
+
+### Flash 分割區配置（`firmware-base/partitions.csv`）
+| 分割區名稱 | 類型 | 起始位址 | 大小 | 用途說明 |
+| :--- | :--- | :--- | :--- | :--- |
+| `nvs` | data (`0x02`) | `0x9000` | `0x6000` (24 KB) | 應用程式持久化儲存（`nvs.get` / `nvs.set`） |
+| `phy_init` | data (`0x01`) | `0xf000` | `0x1000` (4 KB) | ESP32 PHY 校正資料 |
+| `factory` | app (`0x00`) | `0x10000` | `0x1F0000` (1984 KB) | 實機直譯底座（`base-runtime.bin` 或 `wifi-base.bin`） |
+| `aipb` | data (`0x99`) | `0x200000` | `0x600000` (6 MB) | Route 1B 應用套件區（`AIPB` 標頭 + `main.py` + `font16.bin` + `.spr` 素材） |
+
+- **實機底座映像**：
+  - `app/public/bins/base-runtime.bin`（`746,688 bytes`）：ESP-IDF 5.5.3 + PocketPy v2.2.1 精簡實機底座（CI `.github/workflows/build-base-runtime.yml` 編譯，已修正 `pk_string_table` 256 KB→4 KB 與 `PK_VM_STACK_SIZE` 16384→1024 以通過 ESP32-C3 DRAM 限制）。
+  - `app/public/bins/wifi-base.bin`（`1,124,592 bytes`）：R4/R5 MicroPython 1.25 + Wi-Fi Portal 無線更新底座（含 `slotB @0x600000`）。
+  - `.aipu` 無線更新包格式：`32-byte SHA-256 校驗頭` + `@0x200000` 起的 `AIPB` payload。
+
+### 硬性資源與執行期門檻（`validator.ts` / `esp32Binary.ts` / `sim.worker.ts`）
+- **UTF-8 原始碼總大小**：≤ 32 KiB
+- **16×16 繁體中文字型圖集（`FNT1`，`fontBaker.ts`）**：≤ 64 KiB
+- **Sprite 素材**：最多 32 張 `.spr`，累計總像素 ≤ 320,000 px
+- **裝置 MicroPython Heap 驗收基準**：開機最大連續空間約 ~96 KiB（禁止巨型陣列、遞迴、複雜標準庫、檔案存取或大整數）
+- **每幀驗證門檻**：每幀 ≤ 160 次 `screen` 繪圖、≤ 32 次 `sprite_map`、≤ 16 筆 `audio` 指令、每幀結尾必須 `time.sleep_ms(40)`
+
+---
+
+## 3. `passport_sdk` API 與 4 模組虛擬工作區規範
+
+### 底座唯一內建模組（禁止額外 `import` 或臆造 API）
+1. **`screen`**（240×320）：
+   - `screen.clear(color)` / `screen.fill(color)`
+   - `screen.gradient_v(x, y, w, h, top_color, bottom_color)`
+   - `screen.fill_rect(x, y, w, h, color)` / `screen.rect(x, y, w, h, color)`
+   - `screen.fill_round_rect(x, y, w, h, r, color)` / `screen.round_rect(x, y, w, h, r, color)`
+   - `screen.sprite_map(x, y, rows, palette_dict, scale)`
+   - `screen.circle(x, y, r, color)` / `screen.line(x1, y1, x2, y2, color)` / `screen.pixel(x, y, color)`
+   - `screen.text(x, y, str_text, color, scale)` / `screen.flush()`
+2. **`keys`**：`keys.UP`, `keys.DOWN`, `keys.CONFIRM`；`keys.pressed(k)`, `keys.long_pressed(k)`, `keys.is_down(k)`
+3. **`nvs`**：`nvs.get(namespace, key)` / `nvs.set(namespace, key, value_str)`（須含版本與校驗碼，禁止每幀寫入）
+4. **`audio`**：`audio.play_sfx(name)`（`'woodfish'|'click'|'coin'|'jump'|'powerup'|'hit'|'win'|'fail'`）、`audio.tone(freq, ms, wave, vol)`、`audio.melody(notes)`
+5. **`time`**：`time.ticks_ms()`, `time.ticks_diff(now, prev)`, `time.sleep_ms(ms)`
+
+### 4 模組虛擬工作區架構（`app/src/lib/workspace.ts`）
+由 `link(files)` 合併為單一 `main.py`（前方自動注入不可修改的 `passport_ui` 基礎函式如 `safe_text`, `present`, `label`, `menu`, `sparkle`, `meter` 與按需引入的 `gallery_art`）：
+- `state.py`：遊戲狀態變數、`scene` 狀態機（`title`/`play`/`pause`/`result`）、`update(event)` 與 NVS 讀寫。
+- `ui.py`：`draw()` 畫面繪製（繁體中文、240×320 構圖）與 `present()`。
+- `input_handler.py`：`poll_key()` 與去抖動 `read_event()`。
+- `main.py`：唯一 `while True:` 主迴圈，串接 `update(read_event())`、`draw()` 與 `time.sleep_ms(40)`。
+
+---
+
+## 4. R2 → R8 技術演進與核心比較（先前討論總結）
+
+### A. 執行環境比較：Pyodide vs PocketPy WASM vs MicroPython 1.25
+
+| 比較維度 | Pyodide（早期 R1 瀏覽器模擬） | PocketPy WASM（R2 起瀏覽器模擬） | MicroPython 1.25（R3→R4 起裝置端實機） |
+| :--- | :--- | :--- | :--- |
+| **定位與大小** | 完整 CPython 3.12 WASM（數十 MB） | 極輕量 Python WASM（`pocket.wasm` 僅 `871,568 bytes`） | ESP32-C3 實機業界標準直譯器 |
+| **語法與 LLM 熟悉度** | ★★★★★ 最高（標準 Python 幾乎都能跑） | ★★★☆☆ 中等（精簡子集，部分語法不支援） | ★★★★☆ 高（LLM 訓練資料極豐富） |
+| **手機瀏覽器啟動與記憶體** | ★☆☆☆☆ 很重（手機易卡頓或 OOM） | ★★★★★ 極快（毫秒級啟動，適合 AI 高頻試跑驗證） | ★★★★☆ 實機穩定（記憶體與 Wi-Fi 控管成熟） |
+| **「模擬過 → 實機就能跑」一致度** | ★★☆☆☆ 容易「瀏覽器能跑、實機報錯」 | ★★★☆☆ 快速預覽佳；但與實機 MicroPython 1.25 仍有落差風險 | ★★★★★ 最高（長遠最理想為兩端皆 MicroPython 1.25） |
+
+**結論**：
+1. **裝置端用 MicroPython 1.25 最不受限**，是讓 AI 發揮複雜功能與穩定執行的正確底座。
+2. **瀏覽器端用 PocketPy WASM 適合手機高速閉環試跑**，但長期可將 `sim.worker.ts` 替換為 **MicroPython 1.25 WASM** 以徹底消除雙端差異。
+3. **Web Coding 最接近桌面版 Codex / Claude Code / AGY 的關鍵**，不在單一執行器，而在於是否具備「**多輪 Tool-Calling 自主迴圈（讀檔 → 改檔 → 跑沙盒驗證 → 看錯誤自修）**」——這正是 **R8** 的核心突破。
+
+### B. Android 官方 APK（`0.3.18`）vs Android Chrome PWA 刷機限制
+- **官方 APK 實作**：逆向檢視 `AI-Passport-Android-0.3.18.apk`，其採用原生 Kotlin `com.hoho.android.usbserial.driver`（支援 CDC-ACM / CH34x / CP21xx / FTDI），透過 Android 原生 `UsbDeviceConnection.claimInterface(intf, true)` 強制接管系統佔用的 USB CDC-ACM 介面，因此可直接在手機透過 OTG 刷機。
+- **Chrome PWA 限制**：Android 版 Chrome 不支援 Web Serial API，而 WebUSB（`navigator.usb`）在瀏覽器沙盒層級會阻擋網頁宣告（claim）USB CDC-ACM（Class `0x02`/`0x0A`）介面。純網頁無法繞過。
+- **實務工作流**：手機端 Chrome PWA 負責 R8 AI 開發與模擬測試；實機刷機透過電腦 Chrome/Edge Web Serial（`460800`）、手機 Wi-Fi Portal（`wifi-base.bin` + `.aipu`），或未來包一層 Capacitor 原生 Android 殼（整合 `usb-serial-for-android`）。
+
+---
+
+## 5. R8 版本完整架構與目錄地圖
+
+### 專案目錄結構
+```text
+ai-passport-byok-workshop/
+├── app/
+│   ├── public/
+│   │   ├── pocket.wasm                 # 871,568 bytes (PocketPy 2.2.1 WASM 模擬器)
+│   │   └── bins/
+│   │       ├── base-runtime.bin        # 746,688 bytes (ESP32-C3 + PocketPy 實機底座)
+│   │       └── wifi-base.bin           # 1,124,592 bytes (MicroPython 1.25 + Wi-Fi Portal 底座)
+│   ├── src/
+│   │   ├── App.tsx                     # 主殼（標題已更新為「AI Passport 工坊 R8」）
+│   │   ├── components/
+│   │   │   ├── CreateTab.tsx           # R8/R6 模式切換、調用 runToolCodingAgent、顯示軌跡與 Diff
+│   │   │   ├── AgentTimeline.tsx       # [R8 新增] 即時工具執行軌跡元件（狀態、耗時、可展開 Diff）
+│   │   │   ├── WorkspaceDiffDrawer.tsx # [R8 新增] 工作區完整逐行 Diff 抽屜（+N/-M）
+│   │   │   ├── SimTab.tsx              # PocketPy WASM 模擬器 + 三鍵控制 + 一鍵交給 AI 修復
+│   │   │   ├── FlashTab.tsx            # 硬性二進位檢查 + 桌面 Web Serial 460800 刷機
+│   │   │   └── SettingsModal.tsx       # BYOK 端點設定（DeepSeek / OpenAI / Gemini / OpenRouter / Custom）
+│   │   └── lib/
+│   │       ├── agentLoop.ts            # [R8 新增] 多輪 Tool-Calling Agent、CoW、SmartEdit、Guardrail
+│   │       ├── diff.ts                 # [R8 新增] 零依賴 LCS 逐行 Diff 引擎（±3 行上下文）
+│   │       ├── agent.ts                # R6 單輪生成、SYSTEM_PROMPT、buildStructuredDesignBrief
+│   │       ├── workspace.ts            # 4 模組合併、normalizeModules、homeShortcut、scoreGuard
+│   │       ├── esp32Binary.ts          # merged .bin 檢驗與 @0x200000 AIPB / .aipu 封裝
+│   │       ├── fontBaker.ts            # 16×16 FNT1 繁體中文字型點陣烘培
+│   │       ├── pythonSim.ts            # Worker 模擬器控制與 16 秒驗收（verifyImage）
+│   │       ├── sim.worker.ts           # WASM 執行緒（16 秒虛擬三鍵與黑屏測試）
+│   │       ├── validator.ts            # 靜態規範與資源預算檢查
+│   │       ├── flasher.ts / webUsbSerial.ts / storage.ts / soundEngine.ts / keyVault.ts
+│   └── verify.mjs                      # Node + esbuild 自動化回歸與 R8 單元測試
+├── firmware-base/                      # ESP32-C3 底座原始碼、partitions.csv、sdkconfig.append、Wi-Fi portal
+├── .github/workflows/
+│   ├── build-base-runtime.yml          # ESP-IDF 5.5.3 容器建置 base-runtime.bin
+│   └── deploy-pages.yml                # GitHub Pages 自動建置部署
+└── docs/
+    ├── R4.md / R5.md / R8.md           # 各階段架構與驗證紀錄
+```
+
+### R8 核心機制詳解（`agentLoop.ts` + `diff.ts`）
+1. **7 個 OpenAI 相容 Function-Calling 工具**：
+   - `list_files()`：列出 4 個模組的行數與位元組大小。
+   - `read_file({ file })`：讀取帶行號的完整模組內容。
+   - `grep_search({ pattern })`：跨模組正則搜尋，回傳 `file:line: content`。
+   - `edit_file({ file, before, after })`：局部搜尋替換（套用 `applySmartEdit`）。
+   - `write_file({ file, content })`：整檔覆寫。
+   - `run_verify({ title, summary })`：執行 `validateGeneratedApp` → `packRoute1BMergedBin` → `inspectEsp32MergedBin` → `verifyImage`（WASM 實跑 16 秒虛擬時間、三鍵測試與黑屏偵測），回傳詳細通過／失敗報告。
+   - `finish_task({ title, category, summary, notes })`：**硬性驗證閘門**——若最後一輪編輯後尚未通過 `run_verify`（比對 `verifiedHash`），系統會自動補跑或拒絕交付，確保未通過驗證的程式碼絕不存檔。
+2. **Copy-on-Write (CoW) 隔離工作區**：所有修改先寫入暫存 `staged: Sources`，原作品或 `seed` 在 `finish_task` 成功前完全不受污染。
+3. **智慧局部修補（`applySmartEdit`）**：先做精確唯一匹配；若失敗，自動將 `\r\n` 轉 `\n` 並修剪行尾空白進行區塊比對（僅於唯一命中時套用，避免誤改），失敗時回傳檔案前 12 行預覽。
+4. **防死迴圈護欄（`ToolLoopGuardrail`）**：
+   - 相同 `(tool, args)` 連續失敗：第 2 次發出警告、第 3 次強制攔截。
+   - 同一工具連續失敗：第 4 次強制攔截。
+   - 純唯讀工具（`list_files`/`read_file`/`grep_search`）連續超過 4 次發出提醒，引導模型動手修改或驗證。
+5. **優雅降級（`ToolUnsupportedError`）**：若端點回傳 HTTP 400/422 顯示不支援 `tools`，`CreateTab.tsx` 自動無縫切換回 R6 單輪生成迴圈。
+6. **資安紅線**：所有工具輸出與模型回覆皆強制經過 `redactKey(text, apiKey)` 遮罩並阻擋金鑰外洩。
+
+---
+
+## 6. 已驗證紀錄與後續交接優先任務
+
+### 已通過驗證（Commit `6e22030`）
+- `cd app && npm test`（`node verify.mjs`）：R3–R7 全部回歸測試 + R8 Diff / `applySmartEdit` / `ToolLoopGuardrail` / Mock 多輪 `fetch` 閉環與 CoW 隔離測試全數通過。
+- `VITE_BASE_PATH=/ai-passport-byok-workshop/ npm run build`：`tsc --noEmit && vite build` 0 錯誤通過（PWA precache 41 entries / `5620.19 KiB`）。
+- GitHub Pages CI（Run `50087925261`）部署成功並實測 `HTTP 200`。
+
+### 建議 Claude Code / Codex 優先接手順序
+1. **真實 LLM + 實機壓測**：在線上版使用 DeepSeek / Claude / OpenAI / Gemini API Key 實測 R8 多輪迴圈收斂率，將產出之 `.bin` / `.aipu` 刷入實體 ESP32-C3，驗證 MicroPython 1.25 執行效能、DRAM 餘量與 `passport_sdk` API 對齊度。
+2. **視覺截圖自我修正閉環**：將 `verifyImage` 擷取的三幀畫面直接作為 tool result 或圖片交給支援 Vision 的 R8 Agent，讓 AI 能自己「看到」排版裁切並主動修圖。
+3. **瀏覽器端 MicroPython 1.25 WASM 同構化**：評估將 `pocket.wasm` 升級為 MicroPython 1.25 WASM，徹底消弭瀏覽器模擬與實機執行之間的語法差異。
+4. **互動式工作區增強**：在 `WorkspaceDiffDrawer` 基礎上加入 Checkpoint 一鍵回滾與手機端 Wi-Fi `.aipu` / Capacitor 原生 OTG 刷機整合。

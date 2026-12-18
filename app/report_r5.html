@@ -1,0 +1,52 @@
+<!doctype html><html lang="zh-Hant"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>R5 · 韌體比對室</title>
+<style>
+*{box-sizing:border-box}body{background:#071623;color:#dbeff7;margin:0 auto;padding:36px 5%;max-width:1080px;font:16px/1.7 system-ui}h1,h2{line-height:1.3;color:white}h1{font-size:clamp(28px,5vw,46px);margin:14px 0}h2{margin-top:36px}small,figcaption{color:#94bacc}strong,b{color:#62ebd4}select,button{padding:10px 14px;background:#17394a;color:#e9f7fc;border:0;border-radius:10px;font:inherit;margin:3px;max-width:98%}button[aria-pressed=true]{background:#ffda78;color:#142031}figure{margin:12px auto}section{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between}canvas{width:240px;height:320px;image-rendering:pixelated;background:black;border-radius:3px}#stats{background:#102c3d;padding:16px;border-radius:12px;display:flex;flex-wrap:wrap;gap:16px}table{border-collapse:collapse;width:100%}td,th{padding:8px 6px;text-align:left;border-bottom:1px solid #1b3949}th{color:#88c9da}a{color:#ffc85e}p{max-width:850px}button,select{cursor:pointer}
+</style>
+<small>AI PASSPORT　/　R5　　工程驗收</small>
+<h1>從快速預覽到完整韌體</h1>
+<p>10 份映像在 FoloToy 分支模擬器成功開機。下方可切換作品與按鍵步驟，查看兩種執行環境的完整 240 × 320 畫面。</p>
+<select aria-label="作品" id="pick"></select><div id="steps"></div>
+<section><figure><canvas width="240" height="320"></canvas><figcaption>01　PocketPy 快速預覽</figcaption></figure><figure><canvas width="240" height="320"></canvas><figcaption>02　MicroPython 完整韌體</figcaption></figure><figure><canvas width="240" height="320"></canvas><figcaption>03　差異熱圖 · 橙紅代表差異較大</figcaption></figure></section>
+<div id="stats"></div>
+<p id="note"></p><small>比較每個像素 RGB 三個通道，任一通道相差超過 8 即計入。邊緣為四周 12 px，內部再分為上方 48 px、下方 80 px 與中間場景。各區百分比以該區面積計算。動畫、題位、輸入延遲與取樣時間會改變結果；區域名稱不代表辨識到特定文字或物件。</small>
+<h2>實測範圍</h2>
+<table><tr><th>項目</th><th>結果</th></tr>
+<tr><td>歷史回覆</td><td>同一次 DeepSeek 需求的 4 份輸出分開重播，皆通過。沒有新模型呼叫。</td></tr>
+<tr><td>離線作品</td><td>珊瑚灣與 5 種新玩法。後者實測開機、確認、上下、確認及長按返回。</td></tr>
+<tr><td>30 組回歸</td><td>5 種玩法 × 3 種參數 × 2 組配色。每組 401 幀試跑，另做 100 局狀態測試，純狀態迴圈靜音且不繪圖。</td></tr>
+<tr><td>啟動</td><td>20 次重新載入最小映像，均達首幀。另完成 100 輪合成配置負載與 1,000 次狀態切換。</td></tr>
+<tr><td>例外</td><td>400,000 bytes 配置失敗回報 MemoryError，另一次 ValueError 回報一般例外。未在裝置上驗收 A/B 回退。</td></tr>
+<tr><td>時間</td><td>10 份 UART 都記錄到 500 ms 長按。主機按住 4.5 秒是測試輸入，無法推算實機 FPS。</td></tr>
+</table>
+<h2>還有哪些限制</h2><p>快速預覽與完整映像使用不同 Python 核心。R5 的判定以模擬結果為限，真機電量、音訊、Wi-Fi、長時運行及新模型生成品質仍待驗收。四份歷史輸出共用同一題，不能外推首次生成成功率。</p>
+<script>
+const cases=DATA_HERE, pick=document.querySelector('#pick'),steps=document.querySelector('#steps'),stats=document.querySelector('#stats'),ctx=[...document.querySelectorAll('canvas')].map(c=>c.getContext('2d',{willReadFrequently:true}));
+let epoch=0;
+cases.forEach((c,i)=>pick.add(new Option(c.title,i)));
+function choose(){
+const item=cases[pick.selectedIndex];steps.replaceChildren();
+for(const [k,v] of Object.entries(item.frames)){const b=document.createElement('button');b.innerText=v[0];b.onclick=()=>draw(k,b);steps.appendChild(b)}
+document.getElementById('note').textContent=item.info;
+steps.children[1].click()
+}
+async function draw(k,b){
+ const e=++epoch;
+ for(const n of steps.children)n.setAttribute('aria-pressed',String(n===b));
+ const frames=cases[pick.selectedIndex].frames[k];
+ const imgs=await Promise.all(frames.slice(1).map(async src=>{const img=new Image;img.src=src;await img.decode();return img}));
+ if(e!==epoch)return;
+ const [a,z]=imgs.map((img,i)=>{ctx[i].drawImage(img,0,0);return ctx[i].getImageData(0,0,240,320).data});
+ const diff=ctx[2].createImageData(240,320),all=[0,0,0,0,0],changed=[0,0,0,0,0];
+ for(let j=0;j<76800;j++){
+ const x=j%240,y=Math.floor(j/240),i=4*j,g=x<12||x>=228||y<12||y>=308?1:y<48?2:y>=240?4:3;
+ const d=Math.max(...[0,1,2].map(q=>Math.abs(a[i+q]-z[i+q])));
+ all[0]++;all[g]++;if(d>8){changed[0]++;changed[g]++}
+ diff.data.set(d>8?[255,Math.max(24,213-d),45,255]:[8+a[i]*.15,17+a[i+1]*.2,28+a[i+2]*.25,255],i);
+ }
+ ctx[2].putImageData(diff,0,0);
+ stats.innerHTML=['全畫面','四周','頂部','場景','底部'].map((name,i)=>'<span>'+name+' <b>'+(100*changed[i]/all[i]).toFixed(2)+'%</b></span>').join('');
+ stats.dataset.epoch=e;
+}
+pick.onchange=choose;pick.selectedIndex=7;choose();
+</script></html>

@@ -3,21 +3,71 @@
 <title>AI Passport 素材轉換</title>
 <style>body{max-width:650px;margin:36px auto;padding:16px;background:#101926;color:#f0f4fa;font:17px system-ui}canvas{width:132px;height:144px;image-rendering:pixelated}button,input{font:inherit;margin:12px 0}button{padding:8px 14px}p{line-height:1.6}</style>
 <h1>AI Passport 素材轉換</h1>
-<p>選擇已裁好的 PNG、JPEG 或 WebP。轉成 44 × 48、最多 20 色，可下載精靈 JSON。圖片在本機處理。輸出請在 BYOK 需求中附上，要求用 sprite_map 繪製。</p>
+<p>選擇已裁好的 PNG、JPEG 或 WebP。轉成 44 × 48、最多 20 色，可下載精靈 JSON。圖片在本機處理。可加入本機圖庫，或下載精靈 JSON 留存。</p>
 <input type="file" accept="image/png,image/jpeg,image/webp"><br>
 <canvas width="44" height="48" aria-label="掌機素材預覽"></canvas>
 <p id="status" role="status"></p><button disabled>下載精靈 JSON</button>
+<details><summary>12 張內建素材與 ID</summary><ul><li><code>rail</code>　日系夏空</li><li><code>baker</code>　Q版甜點</li><li><code>forest</code>　動物森林</li><li><code>ruins</code>　像素遺跡</li><li><code>neon</code>　霓虹競速</li><li><code>reef</code>　海洋剪紙</li><li><code>clay</code>　黏土療癒</li><li><code>trail</code>　浮世木版</li><li><code>watercolor</code>　手繪水彩</li><li><code>minimal</code>　瑞士極簡</li><li><code>moon</code>　星象古金</li><li><code>glass</code>　彩窗寶石</li></ul></details>
+<section><h2>本機圖庫</h2><label>素材名稱 <input id="art-name" maxlength="24" placeholder="例如 月球水豚"></label><br>
+<label>素材 ID <input id="art-id" maxlength="20" placeholder="例如 moon_capy"></label>
+<button id="save-art" disabled>加入圖庫</button>
+<ul id="gallery-list"></ul><p>在工坊需求寫「使用素材 local_moon_capy」即可使用。本機最多 32 張。</p></section>
 <script type="module">
 const canvas=document.querySelector('canvas');
 const ctx=canvas.getContext('2d',{willReadFrequently:true});
 const status=document.querySelector('#status');
 const button=document.querySelector('button');
+const save=document.querySelector('#save-art');
+const list=document.querySelector('#gallery-list');
+const storageKey='passport-local-gallery';
+function getGallery(){
+  const value=JSON.parse(localStorage.getItem(storageKey)||'[]');
+  return Array.isArray(value)?value:[];
+}
+function renderGallery(){
+  list.replaceChildren();
+  for(const [id,name] of getGallery()){
+    const item=document.createElement('li');
+    item.textContent=name+' · '+id+' ';
+    const remove=document.createElement('button');
+    remove.textContent='移除';
+    remove.onclick=()=>{
+      localStorage.setItem(storageKey,JSON.stringify(getGallery().filter(entry=>entry[0]!==id)));
+      renderGallery();
+    };
+    item.append(remove);
+    list.append(item);
+  }
+}
+renderGallery();
+save.onclick=()=>{
+  if(!output)return;
+  const id=document.querySelector('#art-id').value.trim();
+  const name=document.querySelector('#art-name').value.trim();
+  if(!/^[a-z0-9_]{1,20}$/.test(id)||!(/^[\p{L}\p{N} _-]{1,24}$/u).test(name)){
+    status.textContent='名稱請用文字或數字。ID 請用小寫英數或底線。';return;
+  }
+  const entries=getGallery();
+  if(entries.length>=32||entries.some(entry=>entry[0]==='local_'+id)){
+    status.textContent='圖庫已滿，或已有相同 ID。';return;
+  }
+  const palette=Object.fromEntries(Object.entries(output.palette).map(([k,v])=>[k,parseInt(v.slice(1),16)]));
+  if(!Object.keys(palette).length){status.textContent='圖片完全透明。';return;}
+  try{
+    localStorage.setItem(storageKey,JSON.stringify([...entries,['local_'+id,name,palette,output.pixelRows]]));
+    renderGallery();
+    status.textContent='已加入 local_'+id;
+  }catch{
+    status.textContent='瀏覽器拒絕儲存素材。';
+  }
+};
 const symbols='0123456789ABCDEFGHIJ';
 let output, revision=0;
 document.querySelector('input').onchange=async event=>{
   const current=++revision;
   const file=event.target.files[0];
   button.disabled=true;
+  save.disabled=true;
   if(!file)return;
   try{
     if(file.size>12*1024*1024)throw Error('請選擇小於 12 MB 的圖檔');
@@ -57,6 +107,7 @@ document.querySelector('input').onchange=async event=>{
     output={name:'imported.spr',width:44,height:48,palette,pixelRows};
     status.textContent=colors.length+' 色 · '+new Blob([JSON.stringify(output)]).size+' bytes';
     button.disabled=false;
+    save.disabled=false;
   }catch(error){if(current===revision)status.textContent=error.message;}
 };
 button.onclick=()=>{

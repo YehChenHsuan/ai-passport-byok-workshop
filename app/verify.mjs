@@ -60,7 +60,7 @@ assert.equal(reads, 1);
 let closed = false;
 const device = {
   opened: true,
-  open: async () => {},
+  open: async () => { },
   close: async () => {
     closed = true;
   },
@@ -91,41 +91,41 @@ assert.equal(await api.computeSha256(wireless.slice(32)), Buffer.from(wireless.s
 assert.deepEqual(wireless.slice(32), regular.buffer.slice(0x200000));
 console.log('exact patch and wireless format passed');
 
-const sprite = new Uint8Array([1,0,1,0,0,0]);
-const sprites = n => Object.fromEntries(Array.from({length:n},(_,i)=>[i+'.spr',sprite]));
-await api.packRoute1BMergedBin(base,source,sprites(32));
-await assert.rejects(api.packRoute1BMergedBin(base,source,sprites(33)),/32/);
-await assert.rejects(api.packRoute1BMergedBin(base,'字'.repeat(11000),{}),/32/);
-await assert.rejects(api.packRoute1BMergedBin(base,source,{},new Uint8Array(65537)),/64/);
+const sprite = new Uint8Array([1, 0, 1, 0, 0, 0]);
+const sprites = n => Object.fromEntries(Array.from({ length: n }, (_, i) => [i + '.spr', sprite]));
+await api.packRoute1BMergedBin(base, source, sprites(32));
+await assert.rejects(api.packRoute1BMergedBin(base, source, sprites(33)), /32/);
+await assert.rejects(api.packRoute1BMergedBin(base, '字'.repeat(11000), {}), /32/);
+await assert.rejects(api.packRoute1BMergedBin(base, source, {}, new Uint8Array(65537)), /64/);
 const large = new Uint8Array(153604);
-large.set([240,0,64,1]);
-await assert.rejects(api.packRoute1BMergedBin(base,source,{a:large,b:large,c:large,d:large,e:large}),/像素/);
+large.set([240, 0, 64, 1]);
+await assert.rejects(api.packRoute1BMergedBin(base, source, { a: large, b: large, c: large, d: large, e: large }), /像素/);
 console.log('R3 cumulative budgets passed');
 
-const clean=api.normalizeModules({'ui.py':'import time\nfrom passport_sdk import screen, audio\nimport os\nfrom passport_sdk import other\nscreen.text(1,2,"import time",0,1)\nscreen.flush()'});
-assert.equal(clean['ui.py'],'import os\nfrom passport_sdk import other\nsafe_text(1,2,"import time",0,1)\npresent()');
-assert.deepEqual(api.normalizeModules(clean),clean);
-assert.throws(()=>api.patch(api.seed,Object.fromEntries(Object.entries(api.seed).map(([k,v])=>[k,v+'#']))));
-assert.equal(api.patch(api.seed,{...api.seed,'ui.py':'def draw(): pass'})['ui.py'],'def draw(): pass');
-assert.equal(api.homeShortcut(api.seed,'長按確認暫停'),api.seed);
-assert.match(api.homeShortcut(api.seed,'長按確認回首頁')['main.py'],/_action == 'back'/);
+const clean = api.normalizeModules({ 'ui.py': 'import time\nfrom passport_sdk import screen, audio\nimport os\nfrom passport_sdk import other\nscreen.text(1,2,"import time",0,1)\nscreen.flush()' });
+assert.equal(clean['ui.py'], 'import os\nfrom passport_sdk import other\nsafe_text(1,2,"import time",0,1)\npresent()');
+assert.deepEqual(api.normalizeModules(clean), clean);
+assert.throws(() => api.patch(api.seed, Object.fromEntries(Object.entries(api.seed).map(([k, v]) => [k, v + '#']))));
+assert.equal(api.patch(api.seed, { ...api.seed, 'ui.py': 'def draw(): pass' })['ui.py'], 'def draw(): pass');
+assert.equal(api.homeShortcut(api.seed, '長按確認暫停'), api.seed);
+assert.match(api.homeShortcut(api.seed, '長按確認回首頁')['main.py'], /_action == 'back'/);
 console.log('R4 normalization, patch and home tests passed');
 
-const pins=readFileSync('../firmware-base/official-bsp/components/bsp/include/bsp_pins.h','utf8');
-assert.equal(Number(pins.match(/#define\s+BSP_BTN_LONG_PRESS_MS\s+(\d+)/)[1]),api.LONG_PRESS_MS);
+const pins = readFileSync('../firmware-base/official-bsp/components/bsp/include/bsp_pins.h', 'utf8');
+assert.equal(Number(pins.match(/#define\s+BSP_BTN_LONG_PRESS_MS\s+(\d+)/)[1]), api.LONG_PRESS_MS);
 console.log('R5 input timing matches BSP');
 
 const rngLine = '    seed = (seed * 1103515245 + 12345) & 0x7fffffff';
-const rngFixed = api.normalizeModules({'state.py':rngLine});
-assert.equal(rngFixed['state.py'],'    seed = ((seed % 65536) * 109 + 1021) % 65536');
-assert.deepEqual(api.normalizeModules(rngFixed),rngFixed);
-assert.equal(api.normalizeModules({'state.py':'# '+rngLine})['state.py'],'# '+rngLine);
+const rngFixed = api.normalizeModules({ 'state.py': rngLine });
+assert.equal(rngFixed['state.py'], '    seed = ((seed % 65536) * 109 + 1021) % 65536');
+assert.deepEqual(api.normalizeModules(rngFixed), rngFixed);
+assert.equal(api.normalizeModules({ 'state.py': '# ' + rngLine })['state.py'], '# ' + rngLine);
 
-for(const [name,pattern] of api.directions) {
-  for(const term of [name,...pattern.split('|')]) assert.ok(api.styleBrief('用'+term+'做計時器').includes('【'+name+'】'),term);
+for (const [name, pattern] of api.directions) {
+  for (const term of [name, ...pattern.split('|')]) assert.ok(api.styleBrief('用' + term + '做計時器').includes('【' + name + '】'), term);
 }
-assert.equal(api.visualDirection('計時器'),'');
-assert.equal(api.visualDirection('不要像素風'),'');
+assert.equal(api.visualDirection('計時器'), '');
+assert.equal(api.visualDirection('不要像素風'), '');
 console.log('12 style prompts verified');
 
 const imageSource = api.galleryCode('gallery_art("rail",54,64)');
@@ -143,26 +143,26 @@ console.log('automatic art direction and explicit style precedence passed');
 assert.equal(api.suggestedGalleryArt('做卡皮巴拉呼吸工具'), 'clay');
 assert.equal(api.suggestedGalleryArt('不要插圖的卡皮巴拉工具'), undefined);
 assert.equal(api.suggestedGalleryArt('做番茄鐘'), undefined);
-const plainApp = { title:'卡皮巴拉', category:'tool', mainPy:api.link(api.seed), files:api.seed, sprites:[] };
-assert.ok(api.validateGeneratedApp(plainApp, '卡皮巴拉呼吸').some(issue=>issue.level==='error' && issue.message.includes('gallery_art')));
-assert.ok(!api.validateGeneratedApp(plainApp, '卡皮巴拉純文字呼吸').some(issue=>issue.message.includes('gallery_art')));
+const plainApp = { title: '卡皮巴拉', category: 'tool', mainPy: api.link(api.seed), files: api.seed, sprites: [] };
+assert.ok(api.validateGeneratedApp(plainApp, '卡皮巴拉呼吸').some(issue => issue.level === 'error' && issue.message.includes('gallery_art')));
+assert.ok(!api.validateGeneratedApp(plainApp, '卡皮巴拉純文字呼吸').some(issue => issue.message.includes('gallery_art')));
 
 const localPixels = Array(48).fill('0'.repeat(44));
-const customEntry = ['local_sample','測試素材',{'0':0x336699},localPixels];
-globalThis.localStorage = {getItem:()=>JSON.stringify([customEntry])};
+const customEntry = ['local_sample', '測試素材', { '0': 0x336699 }, localPixels];
+globalThis.localStorage = { getItem: () => JSON.stringify([customEntry]) };
 assert.equal(api.suggestedGalleryArt('使用 local_sample 製作卡皮巴拉'), 'local_sample');
-const customUi=api.attachLocalArt('def draw():\n    gallery_art("local_sample",54,64)');
+const customUi = api.attachLocalArt('def draw():\n    gallery_art("local_sample",54,64)');
 delete globalThis.localStorage;
 assert.ok(api.galleryCode(customUi).includes('local_sample'));
-assert.equal(api.attachLocalArt(customUi,customUi),customUi);
-assert.equal(api.hasGalleryArt('# gallery_art("local_sample",54,64)'),false);
-assert.equal(api.hasGalleryArt('gallery_art("forest",54,64)','clay'),false);
+assert.equal(api.attachLocalArt(customUi, customUi), customUi);
+assert.equal(api.hasGalleryArt('# gallery_art("local_sample",54,64)'), false);
+assert.equal(api.hasGalleryArt('gallery_art("forest",54,64)', 'clay'), false);
 console.log('custom artwork survives project export and source replay');
 
-const artRows=Array.from({length:4},(_,i)=>Array.from({length:16},(_,n)=>n===i?'.abccbbbcba...':'..aaabbbcccaaa..'));
-const workshopArt=api.parseFrogArt(JSON.stringify({palette:{a:0x123456,b:0x234567,c:0x445566,d:0xffffff},poses:artRows}));
-assert.ok(workshopArt.poses.every(rows=>rows.every(row=>row.length===16)));
-assert.throws(()=>api.parseFrogArt(JSON.stringify({...workshopArt,poses:Array(4).fill(workshopArt.poses[0])})));
+const artRows = Array.from({ length: 4 }, (_, i) => Array.from({ length: 16 }, (_, n) => n === i ? '.abccbbbcba...' : '..aaabbbcccaaa..'));
+const workshopArt = api.parseFrogArt(JSON.stringify({ palette: { a: 0x123456, b: 0x234567, c: 0x445566, d: 0xffffff }, poses: artRows }));
+assert.ok(workshopArt.poses.every(rows => rows.every(row => row.length === 16)));
+assert.throws(() => api.parseFrogArt(JSON.stringify({ ...workshopArt, poses: Array(4).fill(workshopArt.poses[0]) })));
 assert.ok(api.link(api.gearGame(workshopArt)).includes('screen.sprite_map'));
 console.log('R7 pose normalization, distinctness and linking passed');
 
@@ -418,6 +418,224 @@ const parity = api.computeDesktopParityScore({
   hasDiffUi: true,
 });
 assert.equal(parity.totalPercent, 100);
+
+// R9.7 test: run_verify auto-computes visual QA so finish_task succeeds without look_at_screen
+let r97Turn = 0;
+const r97Mocks = [
+  { tool_calls: [{ id: 'v1', function: { name: 'edit_file', arguments: JSON.stringify({ file: 'state.py', before: 'score = 0', after: 'score = 88' }) } }] },
+  { tool_calls: [{ id: 'v2', function: { name: 'run_verify', arguments: JSON.stringify({ title: 'R9.7 直出', summary: '測試' }) } }] },
+  { tool_calls: [{ id: 'v3', function: { name: 'finish_task', arguments: JSON.stringify({ title: 'R9.7 直出', category: 'game', summary: '測試' }) } }] },
+];
+globalThis.fetch = async (url) => {
+  if (!String(url).includes('chat/completions')) return new Response('not found', { status: 404 });
+  const choiceMsg = r97Mocks[r97Turn++] ?? r97Mocks[r97Mocks.length - 1];
+  return new Response(JSON.stringify({ choices: [{ message: choiceMsg }], usage: { prompt_tokens: 5, completion_tokens: 5 } }), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  });
+};
+try {
+  const r97Out = await api.runR9CodingAgent({
+    config: { provider: 'deepseek', baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat', rememberKey: false },
+    apiKey: 'sk-r97-test',
+    prompt: '測試 R9.7 自動 QA',
+    category: 'game',
+    verifyWorkspace: async (files) => {
+      const p = await api.packRoute1BMergedBin(base, api.link(files), {});
+      return { ok: true, report: 'PASS', packed: p, preview: { width: 480, height: 320, data: richData } };
+    },
+  });
+  assert.ok(r97Out.qa?.passed);
+  assert.equal(r97Out.parity?.dimensions.find((d) => d.key === 'convergence')?.note, '3 輪');
+  console.log('R9.7 auto-QA inside run_verify passed');
+} finally {
+  globalThis.fetch = origFetch;
+}
+
+// R9.8 test: pre-flight asset discovery + batch use_assets tool
+api.setAssetCatalogForTest(catJson);
+let r98SeenPresearch = false;
+let r98Turn = 0;
+const r98Mocks = [
+  { tool_calls: [{ id: 'u1', function: { name: 'use_assets', arguments: JSON.stringify({ items: [{ id: catHits[0].id, size: 16 }, { id: meteorHits[0].id, size: 16 }] }) } }] },
+  { tool_calls: [{ id: 'u2', function: { name: 'run_verify', arguments: JSON.stringify({ title: 'R9.8 批次素材', summary: '測試' }) } }] },
+  { tool_calls: [{ id: 'u3', function: { name: 'finish_task', arguments: JSON.stringify({ title: 'R9.8 批次素材', category: 'game', summary: '測試' }) } }] },
+];
+globalThis.fetch = async (_url, init) => {
+  const body = JSON.parse(String(init?.body || '{}'));
+  const userText = JSON.stringify(body.messages || []);
+  if (userText.includes('預先檢索圖庫候選素材') && userText.includes('預設工作區契約')) r98SeenPresearch = true;
+  const choiceMsg = r98Mocks[r98Turn++] ?? r98Mocks[r98Mocks.length - 1];
+  return new Response(JSON.stringify({ choices: [{ message: choiceMsg }], usage: { prompt_tokens: 5, completion_tokens: 5 } }), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  });
+};
+try {
+  const r98Out = await api.runR9CodingAgent({
+    config: { provider: 'deepseek', baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat', rememberKey: false },
+    apiKey: 'sk-r98-test',
+    prompt: '太空貓咪閃避隕石',
+    category: 'game',
+    verifyWorkspace: async (files) => {
+      const p = await api.packRoute1BMergedBin(base, api.link(files), {});
+      return { ok: true, report: 'PASS', packed: p, preview: { width: 480, height: 320, data: richData } };
+    },
+  });
+  assert.ok(r98SeenPresearch);
+  assert.ok(r98Out.steps.some((s) => s.tool === 'use_assets' && s.status === 'ok'));
+  console.log('R9.8 pre-flight asset discovery and use_assets passed');
+} finally {
+  globalThis.fetch = origFetch;
+  api.setAssetCatalogForTest(null);
+}
+
+// R9.9 test: ToolLoopGuardrail blocks duplicate and 4th consecutive batch_write
+const g99 = new api.ToolLoopGuardrail();
+assert.equal(g99.checkBefore('batch_write', '{"a":1}').action, 'allow');
+g99.recordResult('batch_write', '{"a":1}', true);
+assert.equal(g99.checkBefore('batch_write', '{"a":1}').action, 'block');
+g99.recordResult('batch_write', '{"a":2}', true);
+g99.recordResult('batch_write', '{"a":3}', true);
+assert.equal(g99.checkBefore('batch_write', '{"a":4}').action, 'block');
+console.log('R9.9 ToolLoopGuardrail repetitive-success protection passed');
+
+// R9.11 test: applySmartEdit diagnostic window & batch_edit
+const longPy = Array.from({ length: 20 }, (_, i) => `line_${i} = ${i}`).join('\n') + '\ndef draw_cat():\n    screen.text(10, 10, "hi", 0xffff, 1)\n';
+const smartFail = api.applySmartEdit(longPy, 'def draw_cat():\n    screen.text(99, 99, "miss", 0xffff, 1)', 'pass');
+assert.equal(smartFail.ok, false);
+assert.match(smartFail.error, /draw_cat/);
+
+let r911Turn = 0;
+const r911Mocks = [
+  {
+    tool_calls: [
+      {
+        id: 'be1',
+        function: {
+          name: 'batch_edit',
+          arguments: JSON.stringify({
+            edits: [
+              { file: 'state.py', before: 'score = 0', after: 'score = 42' },
+              { file: 'ui.py', before: "label(8, 8, scene)", after: "label(8, 8, 'R9.11')" },
+            ],
+          }),
+        },
+      },
+    ],
+  },
+  { tool_calls: [{ id: 'be2', function: { name: 'run_verify', arguments: JSON.stringify({ title: 'R9.11 批次修補', summary: '測試' }) } }] },
+  { tool_calls: [{ id: 'be3', function: { name: 'finish_task', arguments: JSON.stringify({ title: 'R9.11 批次修補', category: 'game', summary: '測試' }) } }] },
+];
+globalThis.fetch = async (url) => {
+  if (!String(url).includes('chat/completions')) return new Response('not found', { status: 404 });
+  const choiceMsg = r911Mocks[r911Turn++] ?? r911Mocks[r911Mocks.length - 1];
+  return new Response(JSON.stringify({ choices: [{ message: choiceMsg }], usage: { prompt_tokens: 5, completion_tokens: 5 } }), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  });
+};
+try {
+  const r911Out = await api.runR9CodingAgent({
+    config: { provider: 'deepseek', baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat', rememberKey: false },
+    apiKey: 'sk-r911-test',
+    prompt: '測試 batch_edit',
+    category: 'game',
+    verifyWorkspace: async (files) => {
+      const p = await api.packRoute1BMergedBin(base, api.link(files), {});
+      return { ok: true, report: 'PASS', packed: p, preview: { width: 480, height: 320, data: richData } };
+    },
+  });
+  assert.match(r911Out.payload.files['state.py'], /score = 42/);
+  assert.match(r911Out.payload.files['ui.py'], /R9\.11/);
+  console.log('R9.11 batch_edit and diagnostic smart-edit passed');
+} finally {
+  globalThis.fetch = origFetch;
+}
+
+// R9.12 test: deeper pythonLint (screen.fill, time.sleep, missing draw_*, missing entry points)
+const lintDeep = api.lintWorkspace({
+  ...api.seed,
+  'state.py': 'x = 1',
+  'ui.py': 'def not_draw():\n    screen.fill(0)\n    time.sleep(1)\n    draw_ghost_cat(10, 10, 2)',
+});
+assert.ok(lintDeep.some((l) => l.file === 'state.py' && l.message.includes('update')));
+assert.ok(lintDeep.some((l) => l.file === 'ui.py' && l.message.includes('screen.fill')));
+assert.ok(lintDeep.some((l) => l.file === 'ui.py' && l.message.includes('time.sleep')));
+assert.ok(lintDeep.some((l) => l.file === 'ui.py' && l.message.includes('draw_ghost_cat')));
+assert.ok(lintDeep.some((l) => l.file === 'ui.py' && l.message.includes('def draw')));
+console.log('R9.12 deeper pythonLint checks passed');
+
+// R9.13 test: compactMessages v2 prunes old read_file / FAIL logs (>2 turns) and post-write assets (>3 turns)
+const v2Msgs = [
+  { role: 'tool', tool_call_id: 'a1', content: 'draw_cat():\n' + 'x'.repeat(220), _toolName: 'use_assets', _turn: 1 },
+  { role: 'tool', tool_call_id: 'a2', content: 'FAIL：NameError\n' + 'y'.repeat(220), _toolName: 'run_verify', _turn: 2 },
+  { role: 'tool', tool_call_id: 'a3', content: '已批次寫入 state.py, ui.py。', _toolName: 'batch_write', _turn: 3 },
+];
+const v2Out = api.compactMessages(v2Msgs, 6);
+assert.match(v2Out[0].content, /已壓縮.*draw_cat/);
+assert.match(v2Out[1].content, /已壓縮.*run_verify/);
+console.log('R9.13 smart compaction v2 passed');
+
+// R9.14 test: batch_write(verify=true) converges in 2 turns directly to finish_task
+let r914Turn = 0;
+const r914Mocks = [
+  {
+    tool_calls: [
+      {
+        id: 'bwv1',
+        function: {
+          name: 'batch_write',
+          arguments: JSON.stringify({
+            files: {
+              'state.py': "scene='title'\ndef update(e):\n    global scene\n    if e=='ok':\n        scene='play'\n    elif e=='back':\n        scene='title'",
+              'ui.py': "def draw():\n    screen.clear(0)\n    label(10,10,scene)\n    screen.flush()",
+            },
+            verify: true,
+            title: 'R9.14 兩輪直出',
+            summary: '測試',
+          }),
+        },
+      },
+    ],
+  },
+  {
+    tool_calls: [
+      {
+        id: 'bwv2',
+        function: {
+          name: 'finish_task',
+          arguments: JSON.stringify({ title: 'R9.14 兩輪直出', category: 'game', summary: '測試' }),
+        },
+      },
+    ],
+  },
+];
+globalThis.fetch = async (url) => {
+  if (!String(url).includes('chat/completions')) return new Response('not found', { status: 404 });
+  const choiceMsg = r914Mocks[r914Turn++] ?? r914Mocks[r914Mocks.length - 1];
+  return new Response(JSON.stringify({ choices: [{ message: choiceMsg }], usage: { prompt_tokens: 5, completion_tokens: 5 } }), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  });
+};
+try {
+  const r914Out = await api.runR9CodingAgent({
+    config: { provider: 'deepseek', baseUrl: 'https://api.deepseek.com', model: 'deepseek-chat', rememberKey: false },
+    apiKey: 'sk-r914-test',
+    prompt: '測試 batch_write verify',
+    category: 'game',
+    verifyWorkspace: async (files) => {
+      const p = await api.packRoute1BMergedBin(base, api.link(files), {});
+      return { ok: true, report: 'PASS', packed: p, preview: { width: 480, height: 320, data: richData } };
+    },
+  });
+  assert.equal(r914Out.parity?.dimensions.find((d) => d.key === 'convergence')?.note, '2 輪');
+  assert.ok(r914Out.qa?.passed);
+  console.log('R9.14 batch_write verify=true 2-turn convergence passed');
+} finally {
+  globalThis.fetch = origFetch;
+}
 assert.equal(parity.grade, 'S');
 
 const compacted = api.compactMessages(
