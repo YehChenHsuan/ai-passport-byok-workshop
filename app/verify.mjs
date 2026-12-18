@@ -19,7 +19,8 @@ export * from './src/lib/r9/skills.ts'
 export * from './src/lib/r9/examples.ts'
 export * from './src/lib/r9/spriteKit.ts'
 export * from './src/lib/r9/visualQa.ts'
-export * from './src/lib/r9/r9Agent.ts'`,
+export * from './src/lib/r9/r9Agent.ts'
+export * from './src/lib/r9/assetCatalog.ts'`,
     resolveDir: process.cwd(),
   },
   bundle: true,
@@ -366,3 +367,26 @@ try {
 } finally {
   globalThis.fetch = origFetch;
 }
+
+// R9.3 tests: 1,472-asset catalog search & rasterization + DSL out-of-bounds auto-scale
+const scaledSpr = api.buildSprite({
+  name: 'bigcat',
+  mode: 'dsl',
+  palette: 'ocean',
+  width: 24,
+  height: 24,
+  ops: [{ op: 'circle', cx: 36, cy: 36, r: 4, color: 'A' }],
+});
+assert.ok(scaledSpr.rows.some((r) => r.includes('A') || r.includes('H') || r.includes('S')));
+
+const catJson = JSON.parse(readFileSync('public/assets/catalog.v1.json', 'utf8'));
+api.setAssetCatalogForTest(catJson);
+const catHits = await api.searchAssets('貓', 5);
+assert.equal(catHits.length, 5);
+const meteorHits = await api.searchAssets('隕石', 5);
+assert.ok(meteorHits.some((h) => h.id.includes('meteor')));
+const renderedAsset = await api.renderAssetToSprite(catHits[0].id, 16);
+assert.equal(renderedAsset.width, 16);
+assert.match(renderedAsset.pythonSnippet, /screen\.sprite_map/);
+api.setAssetCatalogForTest(null);
+console.log('R9.3 assetCatalog (1472 items) search, sprite render, and DSL auto-scale passed');

@@ -12,8 +12,8 @@ const SKILLS: R9SkillMeta[] = [
     content: `【核心規則】
 1. 先選定 1 個主視覺背景色（深色夜空 0x0b1222 或暖紙淺底）+ 1 個主強調色 + 1 個警示色，禁止雜亂彩虹色。
 2. 必須使用 screen.gradient_v(0, 0, 240, 242, top, bottom) 建立景深，並搭配幾何地形/星點裝飾，禁止大面積單色空白。
-3. 安全邊距：左右至少留 6px；頂部標題 y<=28；標題說明區 y<=108、主角精靈 y>=132（避免高耳朵重疊文字）；主舞台 y=48..236；底部按鍵提示固定兩行 y=264 與 y=290。
-4. 選中狀態同時給「高對比底框 + 輪廓/箭頭符號」，不能只靠微弱變色。`,
+3. 嚴格分層防裁切：左右留 >=6px；標題 y<=28、主舞台內容最底限於 y<=224（禁止在 y=225..245 放任何文字，避免被底欄切半！）；5x5 網格限 y=40..195；底欄色塊固定 y=246..320，提示放 y=258/288。
+4. 選中狀態同時給「高對比底框 + 輪廓/箭頭符號」，不能只靠微弱變色；圓角標題框高度須 >= 字高 + 12px（scale=2 框高至少 44px），文字後方若有太陽/光暈等亮色裝飾，須先畫深色卡片襯托，嚴禁亮字壓亮底。`,
   },
   {
     name: 'sprite-craft',
@@ -39,17 +39,17 @@ const SKILLS: R9SkillMeta[] = [
     content: `【核心規則】
 1. 四態完整狀態機：title（標題與玩法說明）→ play（核心互動）→ pause（暫停選單）→ result（結算分數、最高分與重玩/回首頁）。
 2. 三鍵無死鍵：每個 scene 都必須處理 UP、DOWN、CONFIRM 短按；長按 CONFIRM（keys.long_pressed(keys.CONFIRM)）統一作為暫停或返回首頁。
-3. 每個畫面底部（y=264、y=290）必須用 safe_text 清楚寫出「當前畫面」的三鍵操作提示。
+3. 每個畫面底部（y=264、y=290）必須用 safe_text 清楚寫出「當前畫面」的三鍵操作提示；切換至 result/pause 時必須先清屏或重繪底部 (0,242,240,78)，嚴禁疊字！
 4. 離散事件（得分、碰撞、切換、過關）必呼叫 audio.play_sfx(...)，靜態頁面不可每幀發聲。`,
   },
   {
     name: 'micropython-budget',
     summary: 'ESP32-C3 MicroPython 1.25 與 PocketPy WASM 共用子集及每幀預算',
     content: `【核心規則】
-1. 只用全域已注入的 screen, keys, nvs, audio, time 與 passport_ui（safe_text, present, label, menu, sparkle, meter）；禁止任何 import、檔案讀寫、set 集合、複數、大整數或深層遞迴。
+1. 只用全域已注入的 screen, keys, nvs, audio, time 與 passport_ui（safe_text, present, label, menu, sparkle, meter）；禁止任何 import、檔案讀寫、while 迴圈（while 只存在於 main.py）、set、大整數或遞迴。
 2. 每幀硬性上限：screen 繪圖 <= 160 次（建議 <= 80 次）、sprite_map <= 32 次、audio <= 16 次，主迴圈結尾必須呼叫 present() 與 time.sleep_ms(40)。
 3. UTF-8 總碼長 <= 32 KiB；物件與陣列預先配置並重用，避免每幀大量配置造成 ESP32-C3 Heap 碎片化。
-4. NVS 僅在分數刷新或結算時寫入（含版本與簡易校驗碼），禁止在 draw() 寫入 NVS。`,
+4. NVS 僅在分數刷新或結算時寫入（含版本與簡易校驗碼），禁止在 draw() 寫入 NVS；update() 內所有會賦值的模組變數務必列入 global。`,
   },
 ];
 

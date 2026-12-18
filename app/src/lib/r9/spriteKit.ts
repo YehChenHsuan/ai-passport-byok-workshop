@@ -82,6 +82,31 @@ function renderDslToGrid(
   pal: Record<string, number>,
 ): string[][] {
   const grid: string[][] = Array.from({ length: height }, () => Array.from({ length: width }, () => '.'));
+
+  // 自動偵測最大座標，若超出目標畫布（例如模型誤傳 40x40 座標）則等比例縮放至 [0, width-1] x [0, height-1]
+  let maxX = width - 1;
+  let maxY = height - 1;
+  for (const raw of ops) {
+    if (!raw || typeof raw !== 'object') continue;
+    const kind = String(raw.op ?? raw.type ?? raw.cmd ?? '').toLowerCase();
+    if (kind === 'pixel' || kind === 'dot' || kind === 'point') {
+      maxX = Math.max(maxX, Number(raw.x ?? 0));
+      maxY = Math.max(maxY, Number(raw.y ?? 0));
+    } else if (kind === 'rect' || kind === 'box' || kind === 'fill_rect') {
+      maxX = Math.max(maxX, Number(raw.x ?? 0) + Math.max(1, Number(raw.w ?? raw.width ?? 1)) - 1);
+      maxY = Math.max(maxY, Number(raw.y ?? 0) + Math.max(1, Number(raw.h ?? raw.height ?? 1)) - 1);
+    } else if (kind === 'ellipse' || kind === 'circle') {
+      maxX = Math.max(maxX, Number(raw.cx ?? raw.x ?? 0) + Math.max(1, Number(raw.rx ?? raw.r ?? 1)));
+      maxY = Math.max(maxY, Number(raw.cy ?? raw.y ?? 0) + Math.max(1, Number(raw.ry ?? raw.r ?? 1)));
+    } else if (kind === 'line') {
+      maxX = Math.max(maxX, Number(raw.x1 ?? raw.x0 ?? 0), Number(raw.x2 ?? raw.x1 ?? 0));
+      maxY = Math.max(maxY, Number(raw.y1 ?? raw.y0 ?? 0), Number(raw.y2 ?? raw.y1 ?? 0));
+    }
+  }
+  const sxScale = maxX > width - 1 ? (width - 1) / maxX : 1;
+  const syScale = maxY > height - 1 ? (height - 1) / maxY : 1;
+  const scaleCoord = Math.min(sxScale, syScale);
+
   const put = (x: number, y: number, c: string) => {
     const ix = Math.round(x);
     const iy = Math.round(y);
@@ -95,22 +120,22 @@ function renderDslToGrid(
     const kind = String(raw.op ?? raw.type ?? raw.cmd ?? '').toLowerCase();
     const color = String(raw.c ?? raw.color ?? 'A');
     if (kind === 'pixel' || kind === 'dot' || kind === 'point') {
-      put(Number(raw.x ?? 0), Number(raw.y ?? 0), color);
+      put(Number(raw.x ?? 0) * scaleCoord, Number(raw.y ?? 0) * scaleCoord, color);
     } else if (kind === 'rect' || kind === 'box' || kind === 'fill_rect') {
-      const rx0 = Number(raw.x ?? 0);
-      const ry0 = Number(raw.y ?? 0);
-      const rw = Math.max(1, Number(raw.w ?? raw.width ?? 1));
-      const rh = Math.max(1, Number(raw.h ?? raw.height ?? 1));
-      for (let yy = ry0; yy < ry0 + rh; yy++) {
-        for (let xx = rx0; xx < rx0 + rw; xx++) {
+      const rx0 = Number(raw.x ?? 0) * scaleCoord;
+      const ry0 = Number(raw.y ?? 0) * scaleCoord;
+      const rw = Math.max(1, Number(raw.w ?? raw.width ?? 1) * scaleCoord);
+      const rh = Math.max(1, Number(raw.h ?? raw.height ?? 1) * scaleCoord);
+      for (let yy = Math.floor(ry0); yy < Math.ceil(ry0 + rh); yy++) {
+        for (let xx = Math.floor(rx0); xx < Math.ceil(rx0 + rw); xx++) {
           put(xx, yy, color);
         }
       }
     } else if (kind === 'ellipse' || kind === 'circle') {
-      const cx = Number(raw.cx ?? raw.x ?? width / 2);
-      const cy = Number(raw.cy ?? raw.y ?? height / 2);
-      const rx = Math.max(1, Number(raw.rx ?? raw.r ?? 2));
-      const ry = Math.max(1, Number(raw.ry ?? raw.r ?? 2));
+      const cx = Number(raw.cx ?? raw.x ?? width / 2) * scaleCoord;
+      const cy = Number(raw.cy ?? raw.y ?? height / 2) * scaleCoord;
+      const rx = Math.max(1, Number(raw.rx ?? raw.r ?? 2) * scaleCoord);
+      const ry = Math.max(1, Number(raw.ry ?? raw.r ?? 2) * scaleCoord);
       for (let yy = Math.floor(cy - ry); yy <= Math.ceil(cy + ry); yy++) {
         for (let xx = Math.floor(cx - rx); xx <= Math.ceil(cx + rx); xx++) {
           const dx = (xx - cx) / rx;
@@ -119,10 +144,10 @@ function renderDslToGrid(
         }
       }
     } else if (kind === 'line') {
-      let x0 = Math.round(Number(raw.x1 ?? raw.x0 ?? 0));
-      let y0 = Math.round(Number(raw.y1 ?? raw.y0 ?? 0));
-      const x1 = Math.round(Number(raw.x2 ?? raw.x1 ?? x0));
-      const y1 = Math.round(Number(raw.y2 ?? raw.y1 ?? y0));
+      let x0 = Math.round(Number(raw.x1 ?? raw.x0 ?? 0) * scaleCoord);
+      let y0 = Math.round(Number(raw.y1 ?? raw.y0 ?? 0) * scaleCoord);
+      const x1 = Math.round(Number(raw.x2 ?? raw.x1 ?? x0) * scaleCoord);
+      const y1 = Math.round(Number(raw.y2 ?? raw.y1 ?? y0) * scaleCoord);
       const dx = Math.abs(x1 - x0);
       const dy = Math.abs(y1 - y0);
       const sx = x0 < x1 ? 1 : -1;

@@ -30,7 +30,7 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     id: 'gemini',
     label: 'Google Gemini (OpenAI 相容端點)',
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
-    defaultModel: 'gemini-3.5-flash-lite',
+    defaultModel: 'gemini-3.8-flash',
     supportsVision: true,
     note: '支援多模態圖片解析（Vision）與快速程式碼生成。',
   },

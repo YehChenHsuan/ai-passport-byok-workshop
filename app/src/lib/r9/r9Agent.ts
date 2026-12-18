@@ -16,6 +16,7 @@ import { homeShortcut, link, normalizeModules, scoreGuard, seed, type Sources } 
 import { getExample, listExampleSummaries } from './examples';
 import { getSkill, listSkillSummaries } from './skills';
 import { buildSprite, type PaletteName, type SpriteDslOp } from './spriteKit';
+import { renderAssetToSprite, searchAssets } from './assetCatalog';
 import { evaluateVisualQa, imageDataToDataUrl, type VisualQaReport } from './visualQa';
 
 export interface R9VerifyResult {
@@ -121,6 +122,36 @@ const R9_TOOLS = [
           ops: { type: 'array', items: { type: 'object' }, description: 'dsl 模式：rect/ellipse/line/pixel 指令陣列' },
         },
         required: ['name', 'mode'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'search_asset',
+      description: '從內建 1,472 個精品 SVG 素材資料庫（貓咪、動物、英雄、怪物、載具、道具、食物、自然、建築、特效）搜尋最適合的素材 ID。優先使用！',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: '繁中或英文關鍵字，例如：太空 貓、隕石、寶箱、愛心' },
+          limit: { type: 'number', description: '最多回傳筆數（預設 6）' },
+        },
+        required: ['query'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'use_asset',
+      description: '將 search_asset 查到的素材 ID 光柵化為帶鎖定色盤與描邊的 screen.sprite_map Python 程式碼片段。',
+      parameters: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: '素材 ID，例如 hero_astro_sky_azure' },
+          size: { type: 'number', description: '像素尺寸（12~24，預設 16）' },
+        },
+        required: ['id'],
       },
     },
   },
@@ -312,11 +343,12 @@ export async function runR9CodingAgent(opts: R9AgentOptions): Promise<R9AgentRes
 
   const r9Instruction = `
 【R9 品質工作環境規範】
-你有 12 個工具與 ${maxSteps} 輪額度。嚴格遵守以下流程：
+你有 14 個工具與 ${maxSteps} 輪額度。嚴格遵守以下流程：
 1. 先呼叫 update_plan 宣告核心玩法機制（禁止單調純選單！），僅按需呼叫 1~2 個最相關的 read_skill / read_example（勿重複全讀，節省 Token）。
-2. 用 make_sprite 產生鎖定色盤與自動外框/高光的精靈（同一角色勿重複呼叫不同色盤），再透過 write_file / edit_file 更新 state.py 與 ui.py。
-3. 修改後呼叫 run_verify（打包 .bin + WASM 16 秒試跑），接著**必須呼叫 look_at_screen** 檢視畫面評分表（不可黑屏、單色佔比 <= 90%、色數 >= 4、對比 >= 60、多幀有動態變化）。
-4. 若評分或試跑未過，依據診斷持續修復並重測；只有 run_verify 與 look_at_screen 皆通過後才可呼叫 finish_task。
+2. **優先使用素材資料庫**：先呼叫 search_asset 搜尋內建 1,472 個精品圖庫，再用 use_asset 取得立體描邊 sprite_map；若圖庫無合適角色才用 make_sprite。
+3. 透過 write_file / edit_file 更新 state.py 與 ui.py；確保每個畫面（含 GAME OVER/結算）皆有獨立清屏或重繪底部提示區，絕不疊字。
+4. 修改後呼叫 run_verify（打包 .bin + WASM 16 秒試跑），接著**必須呼叫 look_at_screen** 檢視畫面評分表（不可黑屏、單色佔比 <= 90%、色數 >= 4、對比 >= 60、多幀有動態變化、狀態可達性通過）。
+5. 若評分或試跑未過，依據診斷持續修復並重測；只有 run_verify 與 look_at_screen 皆通過後才可呼叫 finish_task。
 
 可用技能（用 read_skill 讀取）：
 ${skillMenu}
@@ -515,6 +547,21 @@ ${exampleMenu}
           });
           toolResultText = `已生成鎖定色盤精靈 ${built.name} (${built.width}x${built.height})，請貼入 ui.py 並呼叫 draw_${built.name}(x, y, 2)：\n${built.pythonSnippet}`;
           stepSummary = `生成精靈 ${built.name} (${built.width}x${built.height})`;
+        } else if (toolName === 'search_asset') {
+          const query = String(args.query ?? '');
+          const limit = typeof args.limit === 'number' ? args.limit : 6;
+          const hits = await searchAssets(query, limit);
+          toolResultText = hits.length
+            ? hits.map((h) => `${h.id} [${h.category}] ${h.title} (${h.tags})`).join('\n')
+            : '（查無相符素材，可換關鍵字或改用 make_sprite）';
+          stepSummary = `搜尋素材「${query}」命中 ${hits.length} 筆`;
+        } else if (toolName === 'use_asset') {
+          const id = String(args.id ?? '');
+          const size = typeof args.size === 'number' ? args.size : 16;
+          const spr = await renderAssetToSprite(id, size);
+          const fnName = spr.id.replace(/[^a-zA-Z0-9_]/g, '_').replace(/^(\d)/, '_$1');
+          toolResultText = `已光柵化素材「${spr.title}」(${spr.width}x${spr.height})，請貼入 ui.py 並呼叫 draw_${fnName}(x, y, 2)：\n${spr.pythonSnippet}`;
+          stepSummary = `套用圖庫素材：${spr.title} (${spr.width}x${spr.height})`;
         } else if (toolName === 'list_files') {
           toolResultText = (Object.keys(staged) as (keyof Sources)[])
             .map((k) => `${k}: ${staged[k].split('\n').length} 行`)
