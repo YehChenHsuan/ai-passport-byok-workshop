@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { estimatePromptTokens, runCodingAgent, OutputError, consult, generateFrogArt } from '../lib/agent';
 import { runToolCodingAgent, ToolUnsupportedError, type AgentToolStep } from '../lib/agentLoop';
+import { runR9CodingAgent } from '../lib/r9/r9Agent';
 import type { FileDiffSummary } from '../lib/diff';
 import { AgentTimeline } from './AgentTimeline';
 import { WorkspaceDiffDrawer } from './WorkspaceDiffDrawer';
@@ -76,7 +77,7 @@ export const CreateTab: React.FC<CreateTabProps> = ({
   const [issues, setIssues] = useState<ValidationIssue[]>([]);
   const [history, setHistory] = useState<{ key: string; name: string }[]>([]);
   const [previewCodeId, setPreviewCodeId] = useState<string | null>(null);
-  const [agentMode, setAgentMode] = useState<'r8_agent' | 'r6_classic'>('r8_agent');
+  const [agentMode, setAgentMode] = useState<'r9_quality' | 'r8_agent' | 'r6_classic'>('r9_quality');
   const [toolSteps, setToolSteps] = useState<AgentToolStep[]>([]);
   const [lastDiff, setLastDiff] = useState<FileDiffSummary[]>([]);
 
@@ -162,6 +163,128 @@ export const CreateTab: React.FC<CreateTabProps> = ({
       let outline = '';
       setPlan('');
 
+      // 共用驗證器：靜態檢查 + 打包 .bin + PocketPy WASM 16 秒試跑
+      const runSharedVerify = async (
+        wsFiles: NonNullable<WorkshopProject['files']>,
+        meta: { title: string; category: AppCategory; summary: string },
+      ) => {
+        const mainPy = link(wsFiles);
+        const valIssues = validateGeneratedApp(
+          { ...meta, sprites: [], files: wsFiles, mainPy },
+          editingProject ? undefined : prompt,
+        );
+        setIssues(valIssues);
+        const errs = valIssues.filter((i) => i.level === 'error');
+        if (errs.length) {
+          return { ok: false, report: '靜態規範錯誤：' + errs.map((i) => i.message).join('；') };
+        }
+        try {
+          const packedTry = await packRoute1BMergedBin(
+            baseBin,
+            mainPy,
+            assets,
+            bakeFont16Atlas(mainPy),
+          );
+          const check = await inspectEsp32MergedBin(packedTry.buffer);
+          if (!check.valid) {
+            return { ok: false, report: 'ESP32 .bin 格式檢查失敗：' + check.errors.join('；') };
+          }
+          const preview = await verifyImage(packedTry.buffer, controller.signal);
+          return {
+            ok: true,
+            report: `映像大小 ${(packedTry.buffer.byteLength / 1024).toFixed(1)} KB，16 秒三鍵模擬與黑屏檢查通過。`,
+            packed: packedTry,
+            preview,
+          };
+        } catch (verr) {
+          if (verr instanceof SimulationUnavailable) throw verr;
+          return {
+            ok: false,
+            report: verr instanceof Error ? verr.message : String(verr),
+          };
+        }
+      };
+
+      const pushUiStep = (step: AgentToolStep) => {
+        setToolSteps((prev) => {
+          const idx = prev.findIndex((x) => x.id === step.id);
+          if (idx >= 0) {
+            const next = [...prev];
+            next[idx] = step;
+            return next;
+          }
+          return [...prev, step];
+        });
+        setStatusText(`步驟 #${step.step}：${step.summary}`);
+      };
+
+      // R9 品質工作環境路徑（按需技能 + 異構範例 + make_sprite + 畫面評分表 + 30 輪上限）
+      if (agentMode === 'r9_quality') {
+        try {
+          setStatusText('R9 品質工坊啟動中（技能庫 + 異構範例 + 視覺 QA 閉環）…');
+          const r9Res = await runR9CodingAgent({
+            config,
+            apiKey,
+            prompt,
+            category,
+            memory,
+            initialFiles: editingProject?.files,
+            imageDataUrl: activeImage || undefined,
+            maxSteps: 30,
+            signal: controller.signal,
+            onStep: pushUiStep,
+            verifyWorkspace: runSharedVerify,
+          });
+
+          controller.signal.throwIfAborted();
+          setStatusText('正在儲存 R9 作品至本機 IndexedDB...');
+          const now = Date.now();
+          const r9Project: WorkshopProject = {
+            id: editingProject ? editingProject.id : `proj-${now}`,
+            title: r9Res.payload.title,
+            category: r9Res.payload.category,
+            memory: [...memory, prompt.trim()]
+              .filter((_, i) => i === 0 || i >= memory.length - 6)
+              .map((t) => t.slice(0, 1800)),
+            plan: r9Res.payload.notes || '',
+            prompt: prompt.trim(),
+            mainPy: r9Res.payload.mainPy,
+            files: r9Res.payload.files,
+            assets,
+            firmwareBin: r9Res.packed.buffer,
+            sha256: r9Res.packed.sha256,
+            sizeBytes: r9Res.packed.buffer.byteLength,
+            createdAt: editingProject ? editingProject.createdAt : now,
+            updatedAt: now,
+            tokenEstimate: {
+              promptTokens: r9Res.promptTokens,
+              completionTokens: r9Res.completionTokens,
+            },
+          };
+
+          await saveProject(r9Project);
+          try {
+            localStorage.removeItem('passport-draft');
+          } catch {}
+          setDraft(null);
+          setPreviewCodeId(null);
+          setLastDiff(r9Res.diff);
+          await onProjectsChanged();
+          setEditingProjectId(r9Project.id);
+          const qaTag = r9Res.qa ? ` · 視覺 QA ${r9Res.qa.score}/100` : '';
+          setStatusText(
+            `R9 完成！已生成「${r9Project.title}」（${(r9Project.sizeBytes / 1024).toFixed(1)} KB · ${r9Res.steps.length} 步${qaTag}）`,
+          );
+          return;
+        } catch (r9Err) {
+          if (r9Err instanceof ToolUnsupportedError) {
+            setStatusText('此端點不支援 Tool Calling，自動切換至 R6 單輪模式…');
+          } else {
+            throw r9Err;
+          }
+        }
+      }
+
       // R8 自主 Tool-Calling Agent 路徑（可讀檔、局部修改、WASM 實跑驗收、自動修錯）
       if (agentMode === 'r8_agent') {
         try {
@@ -176,54 +299,8 @@ export const CreateTab: React.FC<CreateTabProps> = ({
             imageDataUrl: activeImage || undefined,
             maxSteps: 12,
             signal: controller.signal,
-            onStep: (step) => {
-              setToolSteps((prev) => {
-                const idx = prev.findIndex((x) => x.id === step.id);
-                if (idx >= 0) {
-                  const next = [...prev];
-                  next[idx] = step;
-                  return next;
-                }
-                return [...prev, step];
-              });
-              setStatusText(`R8 步驟 #${step.step}：${step.summary}`);
-            },
-            verifyWorkspace: async (wsFiles, meta) => {
-              const mainPy = link(wsFiles);
-              const valIssues = validateGeneratedApp(
-                { ...meta, files: wsFiles, mainPy },
-                editingProject ? undefined : prompt,
-              );
-              setIssues(valIssues);
-              const errs = valIssues.filter((i) => i.level === 'error');
-              if (errs.length) {
-                return { ok: false, report: '靜態規範錯誤：' + errs.map((i) => i.message).join('；') };
-              }
-              try {
-                const packedTry = await packRoute1BMergedBin(
-                  baseBin,
-                  mainPy,
-                  assets,
-                  bakeFont16Atlas(mainPy),
-                );
-                const check = await inspectEsp32MergedBin(packedTry.buffer);
-                if (!check.valid) {
-                  return { ok: false, report: 'ESP32 .bin 格式檢查失敗：' + check.errors.join('；') };
-                }
-                await verifyImage(packedTry.buffer, controller.signal);
-                return {
-                  ok: true,
-                  report: `映像大小 ${(packedTry.buffer.byteLength / 1024).toFixed(1)} KB，16 秒三鍵模擬與黑屏檢查通過。`,
-                  packed: packedTry,
-                };
-              } catch (verr) {
-                if (verr instanceof SimulationUnavailable) throw verr;
-                return {
-                  ok: false,
-                  report: verr instanceof Error ? verr.message : String(verr),
-                };
-              }
-            },
+            onStep: pushUiStep,
+            verifyWorkspace: runSharedVerify,
           });
 
           controller.signal.throwIfAborted();
@@ -847,11 +924,19 @@ export const CreateTab: React.FC<CreateTabProps> = ({
         <div className="pill-group" style={{ marginBottom: 8 }}>
           <button
             type="button"
+            className={`pill-btn ${agentMode === 'r9_quality' ? 'active' : ''}`}
+            disabled={isGenerating}
+            onClick={() => setAgentMode('r9_quality')}
+          >
+            ✨ R9 品質工坊（技能+範例+視覺QA）
+          </button>
+          <button
+            type="button"
             className={`pill-btn ${agentMode === 'r8_agent' ? 'active' : ''}`}
             disabled={isGenerating}
             onClick={() => setAgentMode('r8_agent')}
           >
-            🤖 R8 自主 Agent（多輪讀改測修）
+            🤖 R8 自主 Agent
           </button>
           <button
             type="button"

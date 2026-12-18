@@ -14,7 +14,12 @@ export * from './src/lib/validator.ts'
 export * from './src/lib/visualDirection.ts'
 export * from './src/lib/workspace.ts'
 export * from './src/lib/diff.ts'
-export * from './src/lib/agentLoop.ts'`,
+export * from './src/lib/agentLoop.ts'
+export * from './src/lib/r9/skills.ts'
+export * from './src/lib/r9/examples.ts'
+export * from './src/lib/r9/spriteKit.ts'
+export * from './src/lib/r9/visualQa.ts'
+export * from './src/lib/r9/r9Agent.ts'`,
     resolveDir: process.cwd(),
   },
   bundle: true,
@@ -223,6 +228,96 @@ try {
   assert.match(r8Out.payload.files['state.py'], /score = 2/);
   assert.equal(api.seed['state.py'], seedSnapshot); // CoW isolation
   console.log('R8 diff, smart edit, guardrails, and multi-turn tool-calling agent tests passed');
+} finally {
+  globalThis.fetch = origFetch;
+}
+
+// R9 tests: skills, isomorphic-different examples, spriteKit (silhouette + DSL), visualQa, and r9Agent
+const skillList = api.listSkillSummaries();
+assert.equal(skillList.length, 5);
+for (const s of skillList) {
+  const full = api.getSkill(s.name);
+  assert.ok(full && full.content.length <= 1200, 'Skill too long: ' + s.name);
+}
+
+const exList = api.listExampleSummaries();
+assert.equal(exList.length, 4);
+assert.equal(new Set(exList.map((e) => e.coreLoop)).size, 4);
+
+const silSpr = api.buildSprite({
+  name: 'cat',
+  mode: 'silhouette',
+  palette: 'sunset',
+  width: 8,
+  height: 8,
+  rows: ['........', '..AAAA..', '.AAAAAA.', '.AABAAA.', '..AAAA..'],
+});
+assert.ok(silSpr.rows.some((r) => r.includes('O')));
+assert.ok(silSpr.rows.some((r) => r.includes('H')));
+assert.match(silSpr.pythonSnippet, /screen\.sprite_map/);
+
+const dslSpr = api.buildSprite({
+  name: 'ship',
+  mode: 'dsl',
+  palette: 'neon',
+  width: 12,
+  height: 12,
+  ops: [
+    { op: 'ellipse', cx: 6, cy: 6, rx: 3, ry: 3, c: 'A' },
+    { op: 'rect', x: 5, y: 2, w: 2, h: 3, c: 'C' },
+  ],
+});
+assert.ok(dslSpr.rows.some((r) => r.includes('O')));
+
+assert.equal(api.evaluateVisualQa(undefined).passed, false);
+const blackData = new Uint8ClampedArray(480 * 320 * 4);
+assert.equal(api.evaluateVisualQa({ width: 480, height: 320, data: blackData }).passed, false);
+
+const richData = new Uint8ClampedArray(480 * 320 * 4);
+for (let y = 0; y < 320; y++) {
+  for (let x = 0; x < 480; x++) {
+    const idx = (y * 480 + x) * 4;
+    richData[idx] = (y * 2) & 255;
+    richData[idx + 1] = x < 240 ? (x & 255) : ((x + 90) & 255);
+    richData[idx + 2] = ((x + y) % 200) + 30;
+    richData[idx + 3] = 255;
+  }
+}
+const richQa = api.evaluateVisualQa({ width: 480, height: 320, data: richData });
+assert.equal(richQa.passed, true);
+assert.ok(richQa.score >= 85);
+
+let r9Turn = 0;
+const r9Mocks = [
+  { tool_calls: [{ id: 'r1', function: { name: 'update_plan', arguments: JSON.stringify({ core_loop: 'action_dodge', key_mapping: 'UP/DOWN 閃避', fail_condition: '撞到隕石', steps: ['寫 state', '驗證'] }) } }] },
+  { tool_calls: [{ id: 'r2', function: { name: 'read_skill', arguments: JSON.stringify({ name: 'art-direction' }) } }] },
+  { tool_calls: [{ id: 'r3', function: { name: 'make_sprite', arguments: JSON.stringify({ name: 'hero', mode: 'dsl', palette: 'ocean', width: 10, height: 10, ops: [{ op: 'ellipse', cx: 5, cy: 5, rx: 3, ry: 3, c: 'A' }] }) } }] },
+  { tool_calls: [{ id: 'r4', function: { name: 'edit_file', arguments: JSON.stringify({ file: 'state.py', before: 'score = 0', after: 'score = 5' }) } }] },
+  { tool_calls: [{ id: 'r5', function: { name: 'run_verify', arguments: JSON.stringify({ title: 'R9 測試', summary: '閃避遊戲' }) } }] },
+  { tool_calls: [{ id: 'r6', function: { name: 'look_at_screen', arguments: '{}' } }] },
+  { tool_calls: [{ id: 'r7', function: { name: 'finish_task', arguments: JSON.stringify({ title: 'R9 測試', category: 'game', summary: '閃避遊戲', notes: 'OK' }) } }] },
+];
+globalThis.fetch = async () => {
+  const choiceMsg = r9Mocks[r9Turn++] ?? r9Mocks[r9Mocks.length - 1];
+  return new Response(JSON.stringify({ choices: [{ message: choiceMsg }], usage: { prompt_tokens: 12, completion_tokens: 8 } }), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  });
+};
+try {
+  const r9Out = await api.runR9CodingAgent({
+    config: { provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o', rememberKey: false },
+    apiKey: 'sk-r9-test-1234',
+    prompt: '製作 R9 閃避測試',
+    category: 'game',
+    verifyWorkspace: async (files) => {
+      const p = await api.packRoute1BMergedBin(base, api.link(files), {});
+      return { ok: true, report: 'PASS', packed: p, preview: { width: 480, height: 320, data: richData } };
+    },
+  });
+  assert.ok(r9Out.qa && r9Out.qa.passed);
+  assert.match(r9Out.payload.files['state.py'], /score = 5/);
+  console.log('R9 skills, examples, spriteKit, visualQa, and r9Agent tests passed');
 } finally {
   globalThis.fetch = origFetch;
 }
