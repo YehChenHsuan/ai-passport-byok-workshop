@@ -1,4 +1,5 @@
-// R9 畫面視覺品質自動評分表（不依賴開放式「好不好看」，提供客觀指標與硬性驗收門檻）
+// R9 畫面與玩法可達性自動評分表（不依賴開放式「好不好看」，提供客觀指標與硬性驗收門檻）
+import type { Sources } from '../workspace';
 
 export interface VisualQaReport {
   passed: boolean;
@@ -16,7 +17,7 @@ export interface VisualQaReport {
 /**
  * 將模擬器擷取的 ImageData（單幀 240×320 或多幀並排 240*N × 320）轉換成客觀視覺評分表
  */
-export function evaluateVisualQa(image: ImageData | undefined): VisualQaReport {
+export function evaluateVisualQa(image: ImageData | undefined, files?: Sources): VisualQaReport {
   if (!image || !image.data || image.width < 240 || image.height < 320) {
     return {
       passed: false,
@@ -97,6 +98,23 @@ export function evaluateVisualQa(image: ImageData | undefined): VisualQaReport {
   if (contrastScore < 60) failures.push(`前景對比度不足（亮度差 ${contrastScore} < 60），文字或角色可能難以辨識`);
   if (frameCount >= 2 && frameDiffRatio < 0.003) {
     failures.push('按鍵/時間推進後多幀畫面幾乎無變化（可能按鍵無反應或畫面靜止卡死）');
+  }
+
+  // 若提供工作區原始碼，額外驗證玩法狀態機可達性（避免純靜態選單或死鍵）
+  if (files) {
+    const st = files['state.py'] || '';
+    const ui = files['ui.py'] || '';
+    const hasMultiScene = /['"](play|game|run|result|over)['"]/.test(st);
+    const keyMatches = (st.match(/['"](up|down|ok|back)['"]/g) ?? []).length;
+    if (!hasMultiScene) {
+      failures.push('state.py 缺少完整遊戲狀態切換（未見 play/result 等場景轉移）');
+    }
+    if (keyMatches < 2) {
+      failures.push('state.py 至少需回應 2 種按鍵事件（up/down/ok/back），避免變成無互動靜態頁');
+    }
+    if (!/present\s*\(|screen\.flush\s*\(/.test(ui)) {
+      failures.push('ui.py 結尾必須呼叫 present() 或 screen.flush()');
+    }
   }
 
   // 計算 0~100 客觀分數

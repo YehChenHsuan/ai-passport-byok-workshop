@@ -50,7 +50,37 @@ function sanitizeColorKey(ch: string, pal: Record<string, number>): string {
   return 'A';
 }
 
-function renderDslToGrid(width: number, height: number, ops: SpriteDslOp[], pal: Record<string, number>): string[][] {
+export const PALETTE_ALIASES: Record<string, PaletteName> = {
+  moon: 'ocean',
+  space: 'ocean',
+  sky: 'ocean',
+  water: 'ocean',
+  fire: 'sunset',
+  lava: 'sunset',
+  warm: 'sunset',
+  cyber: 'neon',
+  sci: 'neon',
+  nature: 'forest',
+  wood: 'forest',
+  leaf: 'forest',
+  cute: 'pastel',
+  candy: 'pastel',
+};
+
+function resolvePaletteName(name?: string): PaletteName {
+  if (!name) return 'ocean';
+  const low = name.trim().toLowerCase();
+  if (Object.hasOwn(SPRITE_PALETTES, low)) return low as PaletteName;
+  if (Object.hasOwn(PALETTE_ALIASES, low)) return PALETTE_ALIASES[low];
+  return 'ocean';
+}
+
+function renderDslToGrid(
+  width: number,
+  height: number,
+  ops: Array<Record<string, unknown>>,
+  pal: Record<string, number>,
+): string[][] {
   const grid: string[][] = Array.from({ length: height }, () => Array.from({ length: width }, () => '.'));
   const put = (x: number, y: number, c: string) => {
     const ix = Math.round(x);
@@ -60,37 +90,47 @@ function renderDslToGrid(width: number, height: number, ops: SpriteDslOp[], pal:
     }
   };
 
-  for (const inst of ops) {
-    if (inst.op === 'pixel') {
-      put(inst.x, inst.y, inst.c);
-    } else if (inst.op === 'rect') {
-      for (let yy = inst.y; yy < inst.y + inst.h; yy++) {
-        for (let xx = inst.x; xx < inst.x + inst.w; xx++) {
-          put(xx, yy, inst.c);
+  for (const raw of ops) {
+    if (!raw || typeof raw !== 'object') continue;
+    const kind = String(raw.op ?? raw.type ?? raw.cmd ?? '').toLowerCase();
+    const color = String(raw.c ?? raw.color ?? 'A');
+    if (kind === 'pixel' || kind === 'dot' || kind === 'point') {
+      put(Number(raw.x ?? 0), Number(raw.y ?? 0), color);
+    } else if (kind === 'rect' || kind === 'box' || kind === 'fill_rect') {
+      const rx0 = Number(raw.x ?? 0);
+      const ry0 = Number(raw.y ?? 0);
+      const rw = Math.max(1, Number(raw.w ?? raw.width ?? 1));
+      const rh = Math.max(1, Number(raw.h ?? raw.height ?? 1));
+      for (let yy = ry0; yy < ry0 + rh; yy++) {
+        for (let xx = rx0; xx < rx0 + rw; xx++) {
+          put(xx, yy, color);
         }
       }
-    } else if (inst.op === 'ellipse') {
-      const rx = Math.max(1, inst.rx);
-      const ry = Math.max(1, inst.ry);
-      for (let yy = Math.floor(inst.cy - ry); yy <= Math.ceil(inst.cy + ry); yy++) {
-        for (let xx = Math.floor(inst.cx - rx); xx <= Math.ceil(inst.cx + rx); xx++) {
-          const dx = (xx - inst.cx) / rx;
-          const dy = (yy - inst.cy) / ry;
-          if (dx * dx + dy * dy <= 1.0) put(xx, yy, inst.c);
+    } else if (kind === 'ellipse' || kind === 'circle') {
+      const cx = Number(raw.cx ?? raw.x ?? width / 2);
+      const cy = Number(raw.cy ?? raw.y ?? height / 2);
+      const rx = Math.max(1, Number(raw.rx ?? raw.r ?? 2));
+      const ry = Math.max(1, Number(raw.ry ?? raw.r ?? 2));
+      for (let yy = Math.floor(cy - ry); yy <= Math.ceil(cy + ry); yy++) {
+        for (let xx = Math.floor(cx - rx); xx <= Math.ceil(cx + rx); xx++) {
+          const dx = (xx - cx) / rx;
+          const dy = (yy - cy) / ry;
+          if (dx * dx + dy * dy <= 1.0) put(xx, yy, color);
         }
       }
-    } else if (inst.op === 'line') {
-      let x0 = Math.round(inst.x1);
-      let y0 = Math.round(inst.y1);
-      const x1 = Math.round(inst.x2);
-      const y1 = Math.round(inst.y2);
+    } else if (kind === 'line') {
+      let x0 = Math.round(Number(raw.x1 ?? raw.x0 ?? 0));
+      let y0 = Math.round(Number(raw.y1 ?? raw.y0 ?? 0));
+      const x1 = Math.round(Number(raw.x2 ?? raw.x1 ?? x0));
+      const y1 = Math.round(Number(raw.y2 ?? raw.y1 ?? y0));
       const dx = Math.abs(x1 - x0);
       const dy = Math.abs(y1 - y0);
       const sx = x0 < x1 ? 1 : -1;
       const sy = y0 < y1 ? 1 : -1;
       let err = dx - dy;
-      while (true) {
-        put(x0, y0, inst.c);
+      let guard = 0;
+      while (guard++ < width * height + 8) {
+        put(x0, y0, color);
         if (x0 === x1 && y0 === y1) break;
         const e2 = 2 * err;
         if (e2 > -dy) {
@@ -111,14 +151,14 @@ function renderDslToGrid(width: number, height: number, ops: SpriteDslOp[], pal:
  * 將模型提供的剪影或幾何 DSL 轉為「色盤鎖定 + 1px 外框 + 高光/陰影」的決定性 sprite_map 程式碼片段
  */
 export function buildSprite(input: BuildSpriteInput): BuiltSpriteResult {
-  const palName: PaletteName = input.palette && Object.hasOwn(SPRITE_PALETTES, input.palette) ? input.palette : 'ocean';
+  const palName = resolvePaletteName(input.palette);
   const pal = SPRITE_PALETTES[palName];
   const width = clampGridSize(input.width ?? input.rows?.[0]?.length, 16);
   const height = clampGridSize(input.height ?? input.rows?.length, 16);
 
   let grid: string[][];
   if (input.mode === 'dsl' && Array.isArray(input.ops) && input.ops.length > 0) {
-    grid = renderDslToGrid(width, height, input.ops, pal);
+    grid = renderDslToGrid(width, height, input.ops as unknown as Array<Record<string, unknown>>, pal);
   } else {
     const rawRows = Array.isArray(input.rows) && input.rows.length > 0 ? input.rows : ['....AAAA....'];
     grid = Array.from({ length: height }, (_, y) => {

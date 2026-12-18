@@ -206,7 +206,15 @@ const R9_TOOLS = [
     type: 'function',
     function: {
       name: 'look_at_screen',
-      description: '檢視最近一次 run_verify 的畫面截圖與自動視覺評分表（空白率、色數、對比、幀間變化）。交付前必須通過！',
+      description: '檢視最近一次 run_verify 的畫面截圖與自動視覺/玩法評分表（空白率、色數、對比、幀間變化、狀態可達性）。交付前必須通過！',
+      parameters: { type: 'object', properties: {}, required: [] },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'rollback_best',
+      description: '若最近修改導致畫面評分退步或驗證失敗，一鍵還原至先前已通過驗收的最高分 CoW 快照。',
       parameters: { type: 'object', properties: {}, required: [] },
     },
   },
@@ -273,6 +281,15 @@ export async function runR9CodingAgent(opts: R9AgentOptions): Promise<R9AgentRes
     category,
     summary: 'AI Passport 互動應用',
   };
+  let bestVerified: {
+    files: Sources;
+    packed: Awaited<ReturnType<typeof packRoute1BMergedBin>>;
+    qa: VisualQaReport;
+    meta: { title: string; category: AppCategory; summary: string };
+    hash: string;
+  } | null = null;
+  const readSkills = new Set<string>();
+  const readExamples = new Set<string>();
 
   const steps: AgentToolStep[] = [];
   const guardrail = new ToolLoopGuardrail();
@@ -457,22 +474,32 @@ ${exampleMenu}
           toolResultText = `已記錄 R9 開發計畫：\n核心循環：${core}\n三鍵映射：${keysMap}\n勝負條件：${failCond}\n步驟：${planSteps.join(' -> ')}`;
           stepSummary = `定案計畫（${core || '自訂'}）`;
         } else if (toolName === 'read_skill') {
-          const skill = getSkill(String(args.name ?? ''));
+          const skillName = String(args.name ?? '');
+          const skill = getSkill(skillName);
           if (!skill) {
             toolOk = false;
             toolResultText = '找不到該技能，可用技能：' + listSkillSummaries().map((s) => s.name).join(', ');
             stepSummary = '讀取技能失敗';
+          } else if (readSkills.has(skill.name)) {
+            toolResultText = `技能「${skill.name}」已於先前輪次載入，核心摘要：${skill.summary}（勿重複讀取，請直接應用）。`;
+            stepSummary = `略過重複技能：${skill.name}`;
           } else {
+            readSkills.add(skill.name);
             toolResultText = `# ${skill.name}\n${skill.content}`;
             stepSummary = `載入技能：${skill.name}`;
           }
         } else if (toolName === 'read_example') {
-          const ex = getExample(String(args.name ?? ''));
+          const exName = String(args.name ?? '');
+          const ex = getExample(exName);
           if (!ex) {
             toolOk = false;
             toolResultText = '找不到該範例，可用範例：' + listExampleSummaries().map((e) => e.name).join(', ');
             stepSummary = '讀取範例失敗';
+          } else if (readExamples.has(ex.name)) {
+            toolResultText = `範例「${ex.title}」已於先前輪次載入，請直接參考或修改工作區。`;
+            stepSummary = `略過重複範例：${ex.title}`;
           } else {
+            readExamples.add(ex.name);
             toolResultText = `# ${ex.title} (${ex.coreLoop})\n${ex.summary}\n\n## state.py\n${ex.statePy}\n\n## ui.py\n${ex.uiPy}`;
             stepSummary = `載入範例：${ex.title}`;
           }
@@ -597,19 +624,46 @@ ${exampleMenu}
             toolResultText = '目前工作區尚未執行最新 run_verify，請先呼叫 run_verify 再檢視畫面。';
             stepSummary = '尚未試跑，無法看圖';
           } else {
-            lastQa = evaluateVisualQa(lastPreview);
+            lastQa = evaluateVisualQa(lastPreview, staged);
             if (lastQa.passed) {
               visualPassedHash = curHash;
               stepSummary = `畫面評分通過（${lastQa.score}/100）`;
+              if (lastPacked && (!bestVerified || lastQa.score >= bestVerified.qa.score)) {
+                bestVerified = {
+                  files: { ...staged },
+                  packed: lastPacked,
+                  qa: lastQa,
+                  meta: { ...lastMeta },
+                  hash: curHash,
+                };
+              }
             } else {
               toolOk = false;
               visualPassedHash = null;
               stepSummary = `畫面評分未過（${lastQa.score}/100）`;
             }
             toolResultText = `視覺 QA 評分表：${lastQa.summary}`;
+            if (bestVerified && lastQa.score < bestVerified.qa.score) {
+              toolResultText += `\n提示：本次分數低於先前最佳快照（${bestVerified.qa.score}/100），若難以修復可呼叫 rollback_best 還原。`;
+            }
             if (supportsVision) {
               pendingVisionDataUrl = imageDataToDataUrl(lastPreview);
             }
+          }
+        } else if (toolName === 'rollback_best') {
+          if (!bestVerified) {
+            toolOk = false;
+            toolResultText = '尚無可還原的已驗證快照。';
+            stepSummary = '無快照可還原';
+          } else {
+            staged = { ...bestVerified.files };
+            lastPacked = bestVerified.packed;
+            lastQa = bestVerified.qa;
+            lastMeta = { ...bestVerified.meta };
+            verifiedHash = bestVerified.hash;
+            visualPassedHash = bestVerified.hash;
+            toolResultText = `已還原至先前最佳已驗證快照（QA ${bestVerified.qa.score}/100），可直接呼叫 finish_task 交付或繼續微調。`;
+            stepSummary = `還原最佳快照（${bestVerified.qa.score}/100）`;
           }
         } else if (toolName === 'finish_task') {
           const title = String(args.title ?? lastMeta.title).trim() || lastMeta.title;
@@ -623,7 +677,7 @@ ${exampleMenu}
             toolResultText = '拒絕交付：尚未通過 run_verify，請先執行 run_verify 與 look_at_screen。';
             stepSummary = '交付遭拒（未驗證）';
           } else if (visualPassedHash !== curHash) {
-            const qa = evaluateVisualQa(lastPreview);
+            const qa = evaluateVisualQa(lastPreview, staged);
             lastQa = qa;
             if (!qa.passed) {
               toolOk = false;
@@ -702,6 +756,26 @@ ${exampleMenu}
         ],
       });
     }
+  }
+
+  if (bestVerified && bestVerified.qa.passed) {
+    return {
+      payload: {
+        title: bestVerified.meta.title,
+        category: bestVerified.meta.category,
+        summary: bestVerified.meta.summary,
+        files: bestVerified.files,
+        mainPy: link(bestVerified.files),
+        sprites: [],
+        notes: '已達輪數上限，自動回退並交付先前最高分已驗證快照',
+      },
+      packed: bestVerified.packed,
+      steps,
+      diff: computeWorkspaceDiff(baseFiles, bestVerified.files),
+      qa: bestVerified.qa,
+      promptTokens,
+      completionTokens,
+    };
   }
 
   throw new Error(`R9 Agent 已達最大輪數（${maxSteps} 輪）仍未通過驗收，請縮減需求或切換至 R8/R6 模式。`);

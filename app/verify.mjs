@@ -321,3 +321,48 @@ try {
 } finally {
   globalThis.fetch = origFetch;
 }
+
+// R9.2 tests: flexible DSL/palette alias, state-reachability QA, and rollback_best snapshot recovery
+const flexSpr = api.buildSprite({
+  name: 'alien',
+  mode: 'dsl',
+  palette: 'moon',
+  width: 10,
+  height: 10,
+  ops: [{ type: 'circle', cx: 5, cy: 5, r: 3, color: 'B' }],
+});
+assert.ok(flexSpr.rows.some((r) => r.includes('O')) && flexSpr.palette.O === 0x0f172a);
+assert.equal(api.evaluateVisualQa({ width: 480, height: 320, data: richData }, { ...api.seed, 'state.py': "scene = 'title'\ndef update(e):\n    pass" }).passed, false);
+
+let rbTurn = 0;
+const rbMocks = [
+  { tool_calls: [{ id: 'b1', function: { name: 'edit_file', arguments: JSON.stringify({ file: 'state.py', before: 'score = 0', after: 'score = 77' }) } }] },
+  { tool_calls: [{ id: 'b2', function: { name: 'run_verify', arguments: JSON.stringify({ title: 'R9.2 快照', summary: '測試' }) } }] },
+  { tool_calls: [{ id: 'b3', function: { name: 'look_at_screen', arguments: '{}' } }] },
+  { tool_calls: [{ id: 'b4', function: { name: 'edit_file', arguments: JSON.stringify({ file: 'state.py', before: 'score = 77', after: 'score = 999' }) } }] },
+  { tool_calls: [{ id: 'b5', function: { name: 'rollback_best', arguments: '{}' } }] },
+  { tool_calls: [{ id: 'b6', function: { name: 'finish_task', arguments: JSON.stringify({ title: 'R9.2 快照', category: 'game', summary: '測試' }) } }] },
+];
+globalThis.fetch = async () => {
+  const choiceMsg = rbMocks[rbTurn++] ?? rbMocks[rbMocks.length - 1];
+  return new Response(JSON.stringify({ choices: [{ message: choiceMsg }], usage: { prompt_tokens: 5, completion_tokens: 5 } }), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  });
+};
+try {
+  const rbOut = await api.runR9CodingAgent({
+    config: { provider: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-3.5-flash-lite', rememberKey: false },
+    apiKey: 'sk-r92-test',
+    prompt: '測試 R9.2 回退',
+    category: 'game',
+    verifyWorkspace: async (files) => {
+      const p = await api.packRoute1BMergedBin(base, api.link(files), {});
+      return { ok: true, report: 'PASS', packed: p, preview: { width: 480, height: 320, data: richData } };
+    },
+  });
+  assert.match(rbOut.payload.files['state.py'], /score = 77/);
+  console.log('R9.2 flexible DSL, state reachability QA, and rollback_best passed');
+} finally {
+  globalThis.fetch = origFetch;
+}
