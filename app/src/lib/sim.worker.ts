@@ -31,19 +31,40 @@ self.onmessage = ({ data }) => {
   }
   run(data).catch((e) => self.postMessage({ error: String(e), infrastructure: !ready }));
 };
+// R9：評測模式截圖時間表（虛擬毫秒），涵蓋開場與每次按鍵後的畫面
+const LEGACY_SHOTS = [0, 120, 900];
+const FULL_SHOTS = [0, 140, 300, 460, 640, 860, 1700, 2200, 2700, 3400, 4400, 6000, 9000, 15000];
+// R9：評測模式在 R8 劇本後再補一段「繼續遊玩」操作，才看得到遊戲進行中的畫面
+const EXTRA_KEYS = [
+  [3000, 4],
+  [3200, 1],
+  [3700, 2],
+  [4200, 2],
+  [5000, 1],
+  [7000, 2],
+  [8000, 1],
+] as const;
 async function run({
   root,
   code,
   font,
   test,
   saved,
+  seed,
+  full,
 }: {
   root: string;
   code: string;
   font: Uint8Array;
   test: boolean;
   saved: Record<string, string>;
+  seed?: number;
+  full?: boolean;
 }) {
+  const shotTimes = test && full ? FULL_SHOTS : LEGACY_SHOTS;
+  const script: readonly (readonly [number, number])[] = test && full ? [...trialKeys, ...EXTRA_KEYS] : trialKeys;
+  // R9：評測時固定亂數種子，讓同一份程式每次跑出相同畫面，架構比較才公平
+  let rng = (seed ?? 0) >>> 0 || 0x9e3779b9;
   const module = await WebAssembly.compile(await (await fetch(root)).arrayBuffer());
   let vm: VM,
     delay = 0,
@@ -107,7 +128,16 @@ async function run({
       throw Error('PocketPy 結束 ' + n);
     },
     random_get: (p: number, n: number) => {
-      crypto.getRandomValues(bytes().subarray(p, p + n));
+      const target = bytes().subarray(p, p + n);
+      if (test && seed !== undefined) {
+        for (let i = 0; i < n; i++) {
+          rng ^= rng << 13;
+          rng ^= rng >>> 17;
+          rng ^= rng << 5;
+          rng >>>= 0;
+          target[i] = rng & 255;
+        }
+      } else crypto.getRandomValues(target);
       return 0;
     },
     clock_time_get: (_: number, __: bigint, p: number) => {
@@ -190,7 +220,7 @@ async function run({
         }
         visible = true;
         blackSince = -1;
-        if (captured >= 3 || time < [0, 120, 900][captured]) return;
+        if (captured >= shotTimes.length || time < shotTimes[captured]) return;
 
         captured++;
       }
@@ -267,8 +297,8 @@ async function run({
         holding = true;
         holdStart = time;
         down = 4;
-      } else if (eventIndex < trialKeys.length && time >= trialKeys[eventIndex][0]) {
-        press = trialKeys[eventIndex++][1];
+      } else if (eventIndex < script.length && time >= script[eventIndex][0]) {
+        press = script[eventIndex++][1];
         down = press;
       }
     } else {

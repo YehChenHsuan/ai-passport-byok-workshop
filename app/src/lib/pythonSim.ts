@@ -12,7 +12,23 @@ export interface SimKeyController {
 
 import { readBundle } from './esp32Binary';
 export class SimulationUnavailable extends Error {}
-function spawn(buffer: ArrayBuffer, test: boolean) {
+export interface TrialOptions {
+  /** 固定亂數種子（評測用），未指定則使用真亂數 */
+  seed?: number;
+  /** true：開場與每次按鍵後都截圖（最多 11 張）；false：沿用 R8 的 3 張 */
+  full?: boolean;
+}
+export interface TrialStats {
+  maxDraws: number;
+  maxSprites: number;
+  maxTones: number;
+  frames: number;
+  virtualMs: number;
+  held: boolean;
+  startup: number;
+  peak: number;
+}
+function spawn(buffer: ArrayBuffer, test: boolean, trial: TrialOptions = {}) {
   const { code, font } = readBundle(buffer);
   const root = new URL(import.meta.env.BASE_URL + 'pocket.wasm', document.baseURI).href;
   const saved: Record<string, string> = {};
@@ -20,28 +36,32 @@ function spawn(buffer: ArrayBuffer, test: boolean) {
     for (const k of Object.keys(localStorage))
       if (k.startsWith('ai_passport_nvs_')) saved[k.slice(16)] = localStorage.getItem(k)!;
   const worker = new Worker(new URL('./sim.worker.ts', import.meta.url), { type: 'module' });
-  worker.postMessage({ root, code, font, test, saved });
+  worker.postMessage({ root, code, font, test, saved, seed: trial.seed, full: trial.full });
   return worker;
 }
-export function verifyImage(buffer: ArrayBuffer, signal: AbortSignal) {
+export async function verifyImage(buffer: ArrayBuffer, signal: AbortSignal) {
+  const { frames } = await runTrial(buffer, signal);
+  if (!frames.length) return undefined;
+  const combined = new ImageData(240 * frames.length, 320);
+  frames.forEach((shot, i) => {
+    for (let y = 0; y < 320; y++)
+      combined.data.set(shot.data.subarray(y * 960, (y + 1) * 960), (y * frames.length + i) * 960);
+  });
+  return combined;
+}
+/** R9：試跑並回傳每張截圖與執行統計，供畫面指標與看圖回饋使用 */
+export function runTrial(buffer: ArrayBuffer, signal: AbortSignal, trial: TrialOptions = {}) {
   signal.throwIfAborted();
-  return new Promise<ImageData | undefined>((resolve, reject) => {
+  return new Promise<{ frames: ImageData[]; stats?: TrialStats }>((resolve, reject) => {
     const shots: ImageData[] = [];
-    const worker = spawn(buffer, true);
+    let stats: TrialStats | undefined;
+    const worker = spawn(buffer, true, trial);
     const finish = (error?: unknown) => {
       clearTimeout(timer);
       worker.terminate();
       signal.removeEventListener('abort', abort);
       if (error) reject(error);
-      else if (!shots.length) resolve(undefined);
-      else {
-        const combined = new ImageData(240 * shots.length, 320);
-        shots.forEach((shot, i) => {
-          for (let y = 0; y < 320; y++)
-            combined.data.set(shot.data.subarray(y * 960, (y + 1) * 960), (y * shots.length + i) * 960);
-        });
-        resolve(combined);
-      }
+      else resolve({ frames: shots, stats });
     };
     const abort = () => finish(signal.reason);
     signal.addEventListener('abort', abort);
@@ -54,7 +74,11 @@ export function verifyImage(buffer: ArrayBuffer, signal: AbortSignal) {
       }
       if (data.error) finish(data.infrastructure ? new SimulationUnavailable(data.error) : Error(data.error));
       if (data.image) shots.push(data.image);
-      if (data.passed) finish();
+      if (data.passed) {
+        const { passed: _passed, ...rest } = data;
+        stats = rest as TrialStats;
+        finish();
+      }
     };
   });
 }
@@ -92,7 +116,7 @@ export async function startPythonSimulation(
   worker.onmessage = ({ data }) => {
     last = Date.now();
     if (data.ready) loaded = true;
-    if (data.ready) status('PocketPy 快速預覽 · 實機使用 MicroPython，結果可能不同');
+    if (data.ready) status('PocketPy 2.2.1 預覽 · 與實機同一直譯器，記憶體與速度仍以實機為準');
     if (data.error) {
       stop();
       error(data.error);

@@ -1,0 +1,8 @@
+[
+ {"name":"cat","rows":["..O......O..",".OOO....OOO.",".OOOOOOOOOO.","OOOOOOOOOOOO","OOWKOOOOWKOO","OOWWOOOOWWOO","OOOOOPPOOOOO","OOCOOOOOOCOO",".OOOOOOOOOO.","..OOOOOOOO..","..OO....OO.."],"palette":{"O":"#f5a742","W":"#ffffff","K":"#20202a","P":"#ff7aa8","C":"#ffc2a0"},
+  "alt":{"CATSAD":{"O":"#9a8fb8","W":"#ffffff","K":"#20202a","P":"#ff7aa8","C":"#c8b8d8"}}},
+ {"name":"star","rows":["....Y....","...YYY...","YYYYYYYYY",".YYYWYYY.","..YYYYY..",".YYY.YYY.","YY.....YY"],"palette":{"Y":"#ffd84a","W":"#ffffff"}},
+ {"name":"rock","rows":["..GGGG..",".GGGGGG.","GGGDGGGG","GGGGGDGG","GDGGGGGG",".GGGGGG.","..GGGG.."],"palette":{"G":"#8a8fa8","D":"#5c6078"}},
+ {"name":"heart","rows":[".RR.RR.","RRRRRRR","RWRRRRR","RRRRRRR",".RRRRR.","..RRR..","...R..."],"palette":{"R":"#ff4f6d","W":"#ffffff"},
+  "alt":{"HEARTOFF":{"R":"#4a4f80","W":"#6a70a8"}}}
+]
